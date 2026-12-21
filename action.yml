@@ -1,0 +1,146 @@
+name: "@ihyeon QA Action"
+description: "Run Flow QA browser suites, record Demo Video replays, enforce Perf Median gates, and upsert a single PR summary comment."
+author: "Hyeonse"
+branding:
+  icon: "check-circle"
+  color: "blue"
+
+inputs:
+  suite:
+    description: "Path to a Flow QA suite JSON file (flow-qa/suite-1). Optional if perf-runs > 0."
+    required: false
+    default: ""
+  target-url:
+    description: "Live HTTP(S) target URL to test. Optional when serve-dir is provided."
+    required: false
+    default: ""
+  serve-dir:
+    description: "Local static directory to serve on an ephemeral 127.0.0.1 port when target-url is not provided."
+    required: false
+    default: ""
+  serve-path:
+    description: "Route path for perf-median when using serve-dir."
+    required: false
+    default: "/"
+  record-video:
+    description: "When to record a Demo Video replay: on-failure, always, or never."
+    required: false
+    default: "on-failure"
+  video-format:
+    description: "Demo Video output format: auto (mp4 with FFmpeg, webm fallback), mp4, or webm."
+    required: false
+    default: "auto"
+  perf-runs:
+    description: "Number of Lighthouse runs for @ihyeon/perf-median (0 disables performance gating)."
+    required: false
+    default: "0"
+  perf-preset:
+    description: "Lighthouse preset for @ihyeon/perf-median: desktop or mobile."
+    required: false
+    default: "desktop"
+  perf-baseline:
+    description: "Optional path to a baseline perf-median/report-1 JSON file."
+    required: false
+    default: ""
+  perf-budget:
+    description: "Optional path to a perf-median/budget-1 JSON file."
+    required: false
+    default: ""
+  post-pr-comment:
+    description: "Whether to upsert a single PR summary comment (true or false)."
+    required: false
+    default: "true"
+  github-token:
+    description: "GitHub token used to upsert the PR comment."
+    required: false
+    default: ${{ github.token }}
+  node-version:
+    description: "Node.js version to set up for running the action."
+    required: false
+    default: "24"
+  working-directory:
+    description: "Working directory for resolving suite, serve-dir, baseline, budget, and artifact-dir."
+    required: false
+    default: "."
+  flow-qa-version:
+    description: "npm version or tag for @ihyeon/flow-qa."
+    required: false
+    default: "latest"
+  demo-video-version:
+    description: "npm version or tag for @ihyeon/demo-video."
+    required: false
+    default: "latest"
+  perf-median-version:
+    description: "npm version or tag for @ihyeon/perf-median."
+    required: false
+    default: "latest"
+  artifact-dir:
+    description: "Directory (relative to working-directory) where QA reports, video, and summary files are written."
+    required: false
+    default: ".ihyeon-qa-action"
+
+outputs:
+  passed:
+    description: "Overall gate result ('true' or 'false')."
+    value: ${{ steps.run_qa.outputs.passed }}
+  flow-status:
+    description: "Flow QA status (passed, failed, blocked, error, interrupted, or skipped)."
+    value: ${{ steps.run_qa.outputs.flow-status }}
+  flow-report-path:
+    description: "Path to the saved Flow QA qa-report.json file, if produced."
+    value: ${{ steps.run_qa.outputs.flow-report-path }}
+  video-path:
+    description: "Path to the recorded Demo Video file (.mp4 or .webm), if produced."
+    value: ${{ steps.run_qa.outputs.video-path }}
+  perf-status:
+    description: "Perf Median status (passed, failed, error, or skipped)."
+    value: ${{ steps.run_qa.outputs.perf-status }}
+  perf-score:
+    description: "Median Lighthouse performance score (0-100), if perf-median ran."
+    value: ${{ steps.run_qa.outputs.perf-score }}
+  perf-report-path:
+    description: "Path to the saved Perf Median JSON report, if produced."
+    value: ${{ steps.run_qa.outputs.perf-report-path }}
+  summary-path:
+    description: "Path to the generated summary.md file."
+    value: ${{ steps.run_qa.outputs.summary-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Run @ihyeon QA suite
+      id: run_qa
+      shell: bash
+      env:
+        INPUT_SUITE: ${{ inputs.suite }}
+        INPUT_TARGET_URL: ${{ inputs.target-url }}
+        INPUT_SERVE_DIR: ${{ inputs.serve-dir }}
+        INPUT_SERVE_PATH: ${{ inputs.serve-path }}
+        INPUT_RECORD_VIDEO: ${{ inputs.record-video }}
+        INPUT_VIDEO_FORMAT: ${{ inputs.video-format }}
+        INPUT_PERF_RUNS: ${{ inputs.perf-runs }}
+        INPUT_PERF_PRESET: ${{ inputs.perf-preset }}
+        INPUT_PERF_BASELINE: ${{ inputs.perf-baseline }}
+        INPUT_PERF_BUDGET: ${{ inputs.perf-budget }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_FLOW_QA_VERSION: ${{ inputs.flow-qa-version }}
+        INPUT_DEMO_VIDEO_VERSION: ${{ inputs.demo-video-version }}
+        INPUT_PERF_MEDIAN_VERSION: ${{ inputs.perf-median-version }}
+        INPUT_ARTIFACT_DIR: ${{ inputs.artifact-dir }}
+      run: node "${{ github.action_path }}/scripts/run-qa.mjs"
+
+    - name: Upsert PR summary comment
+      id: comment_pr
+      if: always() && inputs.post-pr-comment == 'true'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_ARTIFACT_DIR: ${{ inputs.artifact-dir }}
+        QA_ACTION_SUMMARY_PATH: ${{ steps.run_qa.outputs.summary-path }}
+      run: node "${{ github.action_path }}/scripts/comment-pr.mjs"

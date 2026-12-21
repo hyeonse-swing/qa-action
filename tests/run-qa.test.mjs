@@ -1,0 +1,431 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { parseAndValidateConfig, runQaAction, startStaticServer } from '../scripts/run-qa.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const RUN_QA_SCRIPT = path.join(REPO_ROOT, 'scripts', 'run-qa.mjs');
+
+function rawHttpGet(port, rawPath) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: '127.0.0.1', port, path: rawPath, method: 'GET' },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+      },
+    );
+    req.once('error', reject);
+    req.end();
+  });
+}
+
+test('parseAndValidateConfig rejects invalid inputs and missing gates/targets', () => {
+  assert.throws(
+    () => parseAndValidateConfig({ INPUT_SERVE_DIR: 'fixtures/demo-site', INPUT_SUITE: 'fixtures/demo-suite.json', INPUT_RECORD_VIDEO: 'sometimes' }, REPO_ROOT),
+    /Invalid record-video/,
+  );
+
+  assert.throws(
+    () => parseAndValidateConfig({ INPUT_SERVE_DIR: 'fixtures/demo-site', INPUT_SUITE: 'fixtures/demo-suite.json', INPUT_VIDEO_FORMAT: 'avi' }, REPO_ROOT),
+    /Invalid video-format/,
+  );
+
+  assert.throws(
+    () => parseAndValidateConfig({ INPUT_SERVE_DIR: 'fixtures/demo-site', INPUT_PERF_RUNS: '1', INPUT_PERF_PRESET: 'tablet' }, REPO_ROOT),
+    /Invalid perf-preset/,
+  );
+
+  assert.throws(
+    () => parseAndValidateConfig({ INPUT_SERVE_DIR: 'fixtures/demo-site', INPUT_PERF_RUNS: '-2' }, REPO_ROOT),
+    /Invalid perf-runs/,
+  );
+
+  assert.throws(
+    () => parseAndValidateConfig({ INPUT_SERVE_DIR: 'fixtures/demo-site', INPUT_PERF_RUNS: '0' }, REPO_ROOT),
+    /At least one gate must be enabled/,
+  );
+
+  assert.throws(
+    () => parseAndValidateConfig({ INPUT_SUITE: 'fixtures/demo-suite.json' }, REPO_ROOT),
+    /Either "target-url" or "serve-dir" must be provided/,
+  );
+
+  assert.throws(
+    () => parseAndValidateConfig({ INPUT_SUITE: 'fixtures/demo-suite.json', INPUT_TARGET_URL: 'ftp://example.com' }, REPO_ROOT),
+    /Invalid target-url protocol/,
+  );
+});
+
+test('startStaticServer serves files on 127.0.0.1 and blocks path traversal and symlink escapes', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qa-action-static-'));
+  const siteDir = path.join(tmpDir, 'site');
+  const outsideSecret = path.join(tmpDir, 'secret.txt');
+  await mkdir(siteDir, { recursive: true });
+  await writeFile(path.join(siteDir, 'index.html'), '<h1>Hello Static</h1>', 'utf8');
+  await writeFile(outsideSecret, 'TOP-SECRET-VALUE', 'utf8');
+
+  let symlinkCreated = false;
+  try {
+    await symlink(outsideSecret, path.join(siteDir, 'escape.txt'));
+    symlinkCreated = true;
+  } catch {
+    // Symlink creation may require elevated permissions on Windows.
+  }
+
+  const server = await startStaticServer(siteDir);
+  try {
+    assert.match(server.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+
+    const okRes = await rawHttpGet(server.port, '/');
+    assert.equal(okRes.status, 200);
+    assert.match(okRes.body, /Hello Static/);
+
+    const dotDotRes = await rawHttpGet(server.port, '/../secret.txt');
+    assert.equal(dotDotRes.status, 403);
+    assert.doesNotMatch(dotDotRes.body, /TOP-SECRET/);
+
+    const encodedTraversalRes = await rawHttpGet(server.port, '/%2e%2e/secret.txt');
+    assert.equal(encodedTraversalRes.status, 403);
+    assert.doesNotMatch(encodedTraversalRes.body, /TOP-SECRET/);
+
+    const backslashRes = await rawHttpGet(server.port, '/..\\secret.txt');
+    assert.equal(backslashRes.status, 403);
+
+    if (symlinkCreated) {
+      const symlinkRes = await rawHttpGet(server.port, '/escape.txt');
+      assert.equal(symlinkRes.status, 403);
+      assert.doesNotMatch(symlinkRes.body, /TOP-SECRET/);
+    }
+  } finally {
+    await server.close();
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+async function writeMockBins(binDir, { flowShouldFail = false, perfShouldFailBudget = false } = {}) {
+  const flowBin = path.join(binDir, 'mock-flow-qa.mjs');
+  const videoBin = path.join(binDir, 'mock-demo-video.mjs');
+  const perfBin = path.join(binDir, 'mock-perf-median.mjs');
+
+  await writeFile(
+    flowBin,
+    `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const cmd = args[0];
+const wsIndex = args.indexOf('--workspace');
+const workspace = wsIndex >= 0 ? args[wsIndex + 1] : args[1];
+
+if (cmd === 'init') {
+  mkdirSync(path.join(workspace, '.flowqa', 'runs'), { recursive: true });
+  process.exit(0);
+}
+
+if (cmd === 'connect') {
+  const url = args[args.indexOf('--url') + 1];
+  // Verify the ephemeral static server is actually reachable!
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Target URL unreachable: ' + res.status);
+  writeFileSync(path.join(workspace, 'target.txt'), url, 'utf8');
+  process.exit(0);
+}
+
+if (cmd === 'run') {
+  const suitePath = args[1];
+  const suiteRaw = readFileSync(suitePath, 'utf8');
+  const targetUrl = readFileSync(path.join(workspace, 'target.txt'), 'utf8').trim();
+  const runId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const runDir = path.join(workspace, '.flowqa', 'runs', runId);
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(path.join(runDir, 'suite.json'), suiteRaw, 'utf8');
+
+  const failed = ${JSON.stringify(flowShouldFail)};
+  const report = {
+    schemaVersion: 'flow-qa/report-1',
+    runId,
+    suiteId: 'qa-action-demo',
+    suiteHash: 'mock-hash',
+    target: { name: 'target', url: targetUrl },
+    startedAt: new Date().toISOString(),
+    finishedAt: new Date().toISOString(),
+    status: failed ? 'failed' : 'passed',
+    cases: [
+      {
+        id: 'TC-001',
+        title: 'Submit greeting form and verify confirmation',
+        status: failed ? 'failed' : 'passed',
+        attempts: [
+          {
+            index: 1,
+            status: failed ? 'failed' : 'passed',
+            error: failed ? { code: 'ASSERT_TEXT', message: 'Expected Ready, got Idle' } : undefined,
+          },
+        ],
+      },
+    ],
+    errors: [],
+  };
+  const jsonPath = path.join(runDir, 'qa-report.json');
+  const mdPath = path.join(runDir, 'qa-report.md');
+  writeFileSync(jsonPath, JSON.stringify(report, null, 2), 'utf8');
+  writeFileSync(mdPath, '# Mock QA Report\\n', 'utf8');
+  console.log('Run result: ' + report.status);
+  console.log('QA report: ' + mdPath);
+  console.log('Raw result: ' + jsonPath);
+  process.exit(failed ? 1 : 0);
+}
+
+process.exit(0);
+`,
+    'utf8',
+  );
+
+  await writeFile(
+    videoBin,
+    `import { existsSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+if (args[0] !== 'replay') process.exit(0);
+const runDir = args[1];
+const caseId = args[args.indexOf('--case') + 1];
+const outPath = args[args.indexOf('--out') + 1];
+const format = args[args.indexOf('--format') + 1];
+
+if (!existsSync(path.join(runDir, 'qa-report.json'))) {
+  console.error('Missing qa-report.json in ' + runDir);
+  process.exit(1);
+}
+if (!outPath.endsWith('.' + format)) {
+  console.error('Extension mismatch for format ' + format);
+  process.exit(1);
+}
+
+writeFileSync(outPath, 'MOCK-VIDEO-' + format + '-' + caseId, 'utf8');
+// Simulate demo-video exit code 2 when replaying a failing case while still producing video.
+const failed = ${JSON.stringify(flowShouldFail)};
+process.exit(failed ? 2 : 0);
+`,
+    'utf8',
+  );
+
+  await writeFile(
+    perfBin,
+    `import { writeFileSync } from 'node:fs';
+
+const args = process.argv.slice(2);
+const cmd = args[0];
+
+if (cmd === 'measure') {
+  const url = args[args.indexOf('--url') + 1];
+  const preset = args[args.indexOf('--preset') + 1];
+  const runs = Number(args[args.indexOf('--runs') + 1]);
+  const outPath = args[args.indexOf('--out') + 1];
+
+  // Confirm served URL is live during perf measurement too!
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Perf URL unreachable: ' + res.status);
+
+  const score = ${perfShouldFailBudget ? 68 : 97};
+  const report = {
+    schemaVersion: 'perf-median/report-1',
+    toolVersion: '0.1.2',
+    measuredAt: new Date().toISOString(),
+    url,
+    path: new URL(url).pathname,
+    preset,
+    runsRequested: runs,
+    warmupRuns: 0,
+    environment: { fingerprint: 'mock-fp' },
+    runs: [{ index: 1 }],
+    summary: {
+      scores: {
+        performance: { median: score },
+        accessibility: { median: 100 },
+        bestPractices: { median: 100 },
+        seo: { median: 100 },
+      },
+      vitals: {
+        fcpMs: { median: 280 },
+        lcpMs: { median: 450 },
+        tbtMs: { median: 5 },
+        cls: { median: 0.001 },
+        speedIndexMs: { median: 320 },
+      },
+      transferBytes: { total: { median: 12288 } },
+    },
+  };
+  writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf8');
+  process.exit(0);
+}
+
+if (cmd === 'compare') {
+  const outPath = args[args.indexOf('--out') + 1];
+  const failBudget = ${JSON.stringify(perfShouldFailBudget)};
+  const comparison = {
+    schemaVersion: 'perf-median/comparison-1',
+    passed: !failBudget,
+    environmentMatch: true,
+    environmentWarnings: [],
+    scores: [{ metric: 'performance', delta: failBudget ? -18 : 1 }],
+    vitals: [
+      { metric: 'lcpMs', delta: failBudget ? 300 : -20 },
+      { metric: 'cls', delta: 0 },
+    ],
+    transfer: [{ metric: 'total', delta: 0 }],
+    budgetViolations: failBudget
+      ? [{ metric: 'performance', kind: 'absolute', limit: 90, actual: 68, unit: ' pts', message: 'performance median 68 pts is below minimum 90 pts.' }]
+      : [],
+  };
+  writeFileSync(outPath, JSON.stringify(comparison, null, 2), 'utf8');
+  process.exit(failBudget ? 1 : 0);
+}
+
+process.exit(0);
+`,
+    'utf8',
+  );
+
+  return { flowBin, videoBin, perfBin };
+}
+
+test('run-qa.mjs CLI executes failure -> on-failure WebM video replay -> perf budget fail -> writes outputs & exits 1', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qa-action-e2e-fail-'));
+  try {
+    const binDir = path.join(tmpDir, 'bins');
+    await mkdir(binDir, { recursive: true });
+    const { flowBin, videoBin, perfBin } = await writeMockBins(binDir, {
+      flowShouldFail: true,
+      perfShouldFailBudget: true,
+    });
+
+    const budgetPath = path.join(tmpDir, 'budget.json');
+    await writeFile(budgetPath, JSON.stringify({ schemaVersion: 'perf-median/budget-1', minPerformanceScore: 90 }), 'utf8');
+
+    const stepSummaryPath = path.join(tmpDir, 'step-summary.md');
+    const githubOutputPath = path.join(tmpDir, 'github-output.txt');
+    const artifactDir = path.join(tmpDir, 'out-artifacts');
+
+    const proc = spawnSync(process.execPath, [RUN_QA_SCRIPT], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        INPUT_SERVE_DIR: 'fixtures/demo-site',
+        INPUT_SERVE_PATH: '/',
+        INPUT_SUITE: 'fixtures/demo-suite.json',
+        INPUT_RECORD_VIDEO: 'on-failure',
+        INPUT_VIDEO_FORMAT: 'auto',
+        INPUT_PERF_RUNS: '2',
+        INPUT_PERF_PRESET: 'desktop',
+        INPUT_PERF_BUDGET: budgetPath,
+        INPUT_ARTIFACT_DIR: artifactDir,
+        QA_ACTION_FLOW_BIN: flowBin,
+        QA_ACTION_VIDEO_BIN: videoBin,
+        QA_ACTION_PERF_BIN: perfBin,
+        QA_ACTION_HAS_FFMPEG: 'false',
+        GITHUB_STEP_SUMMARY: stepSummaryPath,
+        GITHUB_OUTPUT: githubOutputPath,
+      },
+    });
+
+    assert.equal(proc.status, 1, `Expected exit 1, got ${proc.status}\nstderr: ${proc.stderr}`);
+
+    // Verify all artifacts were saved BEFORE exiting 1
+    assert.ok(existsSync(path.join(artifactDir, 'summary.json')));
+    assert.ok(existsSync(path.join(artifactDir, 'summary.md')));
+    assert.ok(existsSync(path.join(artifactDir, 'flow-qa', 'qa-report.json')));
+    assert.ok(existsSync(path.join(artifactDir, 'video', 'replay-TC-001.webm')));
+    assert.ok(existsSync(path.join(artifactDir, 'perf-median', 'perf-report.json')));
+
+    const summary = JSON.parse(await readFile(path.join(artifactDir, 'summary.json'), 'utf8'));
+    assert.equal(summary.passed, false);
+    assert.equal(summary.flow.status, 'failed');
+    assert.equal(summary.video.status, 'recorded');
+    assert.equal(summary.video.format, 'webm');
+    assert.match(summary.video.fallbackNote, /WebM/);
+    assert.equal(summary.perf.status, 'failed');
+    assert.equal(summary.perf.score, 68);
+    assert.equal(summary.perf.budgetViolations.length, 1);
+
+    const stepSummary = await readFile(stepSummaryPath, 'utf8');
+    assert.match(stepSummary, /@ihyeon QA Action — Failed/);
+    assert.match(stepSummary, /performance median 68 pts is below minimum 90 pts/);
+
+    const ghOutputs = await readFile(githubOutputPath, 'utf8');
+    assert.match(ghOutputs, /passed<<ghadelimiter_[0-9a-f]+\nfalse\nghadelimiter_/);
+    assert.match(ghOutputs, /flow-status<<ghadelimiter_[0-9a-f]+\nfailed\nghadelimiter_/);
+    assert.match(ghOutputs, /perf-status<<ghadelimiter_[0-9a-f]+\nfailed\nghadelimiter_/);
+    assert.match(ghOutputs, /perf-score<<ghadelimiter_[0-9a-f]+\n68\nghadelimiter_/);
+    assert.match(ghOutputs, /video-path<<ghadelimiter_[0-9a-f]+\n.*replay-TC-001\.webm\nghadelimiter_/);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('runQaAction passes with record-video=on-failure (skips video) and writes clean outputs', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qa-action-e2e-pass-'));
+  try {
+    const binDir = path.join(tmpDir, 'bins');
+    await mkdir(binDir, { recursive: true });
+    const { flowBin, videoBin, perfBin } = await writeMockBins(binDir, {
+      flowShouldFail: false,
+      perfShouldFailBudget: false,
+    });
+
+    const artifactDir = path.join(tmpDir, 'out-pass');
+    const result = await runQaAction({
+      cwd: REPO_ROOT,
+      logger: { log: () => {} },
+      env: {
+        ...process.env,
+        INPUT_SERVE_DIR: 'fixtures/demo-site',
+        INPUT_SUITE: 'fixtures/demo-suite.json',
+        INPUT_RECORD_VIDEO: 'on-failure',
+        INPUT_PERF_RUNS: '1',
+        INPUT_ARTIFACT_DIR: artifactDir,
+        QA_ACTION_FLOW_BIN: flowBin,
+        QA_ACTION_VIDEO_BIN: videoBin,
+        QA_ACTION_PERF_BIN: perfBin,
+      },
+    });
+
+    assert.equal(result.passed, true);
+    assert.equal(result.flow.status, 'passed');
+    assert.equal(result.video.status, 'skipped');
+    assert.equal(result.video.path, null);
+    assert.equal(result.perf.status, 'passed');
+    assert.equal(result.perf.score, 97);
+    assert.ok(existsSync(path.join(artifactDir, 'summary.md')));
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('demo fixture suite JSON matches flow-qa/suite-1 structure and serves cleanly', async () => {
+  const suitePath = path.join(REPO_ROOT, 'fixtures', 'demo-suite.json');
+  const suite = JSON.parse(await readFile(suitePath, 'utf8'));
+  assert.equal(suite.schemaVersion, 'flow-qa/suite-1');
+  assert.equal(suite.platform, 'web');
+  assert.ok(Array.isArray(suite.cases) && suite.cases.length >= 1);
+  assert.ok(suite.cases[0].steps.some((step) => step.type.startsWith('assert')));
+
+  const server = await startStaticServer(path.join(REPO_ROOT, 'fixtures', 'demo-site'));
+  try {
+    const res = await fetch(server.url);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, /<h1>QA Action Demo<\/h1>/);
+  } finally {
+    await server.close();
+  }
+});

@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "flow-qa/suite-1",
+  "platform": "web",
+  "id": "qa-action-demo",
+  "title": "QA Action Demo Suite",
+  "requirements": [
+    {
+      "id": "REQ-1",
+      "text": "Submitting a name displays the ready confirmation message."
+    }
+  ],
+  "cases": [
+    {
+      "id": "TC-001",
+      "title": "Submit greeting form and verify confirmation",
+      "requirementIds": ["REQ-1"],
+      "preconditions": [],
+      "questions": [],
+      "steps": [
+        {
+          "type": "open",
+          "path": "/"
+        },
+        {
+          "type": "assertVisible",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "QA Action Demo"
+          },
+          "visible": true
+        },
+        {
+          "type": "fill",
+          "locator": {
+            "by": "label",
+            "value": "Your name"
+          },
+          "value": "Hyeonse"
+        },
+        {
+          "type": "click",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Run check"
+          }
+        },
+        {
+          "type": "assertText",
+          "locator": {
+            "by": "role",
+            "value": "status"
+          },
+          "expected": "Hello, Hyeonse! All checks ready.",
+          "match": "equals"
+        }
+      ]
+    }
+  ]
+}

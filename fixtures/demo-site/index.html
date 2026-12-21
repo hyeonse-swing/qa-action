@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Demo fixture page for hyeonse-swing/qa-action self-test." />
+    <title>QA Action Demo</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #f8fafc;
+        color: #0f172a;
+      }
+      main {
+        width: min(440px, calc(100vw - 32px));
+        padding: 24px;
+        border: 1px solid #cbd5e1;
+        border-radius: 12px;
+        background: #ffffff;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 1.5rem;
+      }
+      p {
+        margin: 0 0 16px;
+        color: #334155;
+        line-height: 1.5;
+      }
+      label {
+        display: block;
+        margin-bottom: 6px;
+        font-weight: 600;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        border: 1px solid #94a3b8;
+        border-radius: 8px;
+        font-size: 1rem;
+      }
+      button {
+        margin-top: 12px;
+        padding: 10px 16px;
+        border: 0;
+        border-radius: 8px;
+        background: #0f172a;
+        color: #ffffff;
+        font-size: 1rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      output {
+        display: block;
+        margin-top: 16px;
+        min-height: 24px;
+        font-weight: 600;
+        color: #0f766e;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>QA Action Demo</h1>
+      <p>Minimal static fixture used to verify Flow QA, Demo Video, and Perf Median.</p>
+      <form id="check-form">
+        <label for="name-input">Your name</label>
+        <input id="name-input" name="name" type="text" autocomplete="name" />
+        <button type="submit">Run check</button>
+      </form>
+      <output id="status-output" role="status" aria-live="polite">Idle</output>
+    </main>
+    <script>
+      const form = document.getElementById("check-form");
+      const input = document.getElementById("name-input");
+      const status = document.getElementById("status-output");
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const name = input.value.trim() || "Guest";
+        status.textContent = `Hello, ${name}! All checks ready.`;
+      });
+    </script>
+  </body>
+</html>

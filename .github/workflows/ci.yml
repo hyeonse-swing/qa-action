@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }} · Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: "22.22.3"
+          - os: ubuntu-latest
+            node: "24.22.3"
+          - os: ubuntu-latest
+            node: "26.13.1"
+          - os: macos-latest
+            node: "24.22.3"
+          - os: windows-latest
+            node: "24.22.3"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm run check
+
+  self-test-action:
+    name: Self-test composite action (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: qa
+        uses: ./
+        with:
+          serve-dir: fixtures/demo-site
+          suite: fixtures/demo-suite.json
+          record-video: always
+          perf-runs: "1"
+          post-pr-comment: "false"
+      - name: Verify action outputs and artifacts
+        shell: bash
+        env:
+          OUT_PASSED: ${{ steps.qa.outputs.passed }}
+          OUT_FLOW_STATUS: ${{ steps.qa.outputs.flow-status }}
+          OUT_FLOW_REPORT: ${{ steps.qa.outputs.flow-report-path }}
+          OUT_VIDEO_PATH: ${{ steps.qa.outputs.video-path }}
+          OUT_PERF_STATUS: ${{ steps.qa.outputs.perf-status }}
+          OUT_PERF_SCORE: ${{ steps.qa.outputs.perf-score }}
+          OUT_PERF_REPORT: ${{ steps.qa.outputs.perf-report-path }}
+          OUT_SUMMARY_PATH: ${{ steps.qa.outputs.summary-path }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const assert = require("node:assert/strict");
+            assert.equal(process.env.OUT_PASSED, "true", "Expected passed=true");
+            assert.equal(process.env.OUT_FLOW_STATUS, "passed", "Expected flow-status=passed");
+            assert.equal(process.env.OUT_PERF_STATUS, "passed", "Expected perf-status=passed");
+            assert.ok(Number(process.env.OUT_PERF_SCORE) > 0, "Expected numeric perf-score > 0");
+            for (const key of ["OUT_FLOW_REPORT", "OUT_VIDEO_PATH", "OUT_PERF_REPORT", "OUT_SUMMARY_PATH"]) {
+              const p = process.env[key];
+              assert.ok(p && fs.existsSync(p), `Expected artifact file to exist for ${key}: ${p}`);
+            }
+            console.log("All self-test-action assertions passed:", {
+              passed: process.env.OUT_PASSED,
+              flowStatus: process.env.OUT_FLOW_STATUS,
+              videoPath: process.env.OUT_VIDEO_PATH,
+              perfStatus: process.env.OUT_PERF_STATUS,
+              perfScore: process.env.OUT_PERF_SCORE,
+            });
+          '
