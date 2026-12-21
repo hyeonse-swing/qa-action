@@ -2,7 +2,7 @@
   "name": "qa-action",
   "private": true,
   "type": "module",
-  "description": "GitHub Composite Action for @ihyeon/flow-qa, @ihyeon/demo-video, and @ihyeon/perf-median.",
+  "description": "GitHub Composite Action for @ihyeon/flow-qa, @ihyeon/demo-video, @ihyeon/perf-median, and @ihyeon/a11y-gate.",
   "license": "MIT",
   "engines": {
     "node": "^22.22.3 || ^24.8.0 || >=26.0.0"

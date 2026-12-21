@@ -92,6 +92,26 @@ function summarizePerfHighlight(perf) {
   return parts.join(' · ') || `${perf.runs ?? 0} run(s)`;
 }
 
+function summarizeA11yHighlight(a11y) {
+  if (!a11y || a11y.status === 'skipped') return 'Disabled (`a11y-routes` empty)';
+  if (a11y.status === 'error') return a11y.error || 'Audit failed';
+  const parts = [];
+  const newCount = typeof a11y.newViolations === 'number' ? a11y.newViolations : 0;
+  const totalCount = typeof a11y.totalViolations === 'number' ? a11y.totalViolations : 0;
+  parts.push(`${newCount} new`);
+  parts.push(`${totalCount} total`);
+  if (typeof a11y.waivedViolations === 'number' && a11y.waivedViolations > 0) {
+    parts.push(`${a11y.waivedViolations} waived`);
+  }
+  if (typeof a11y.expiredWaivers === 'number' && a11y.expiredWaivers > 0) {
+    parts.push(`${a11y.expiredWaivers} expired waiver(s)`);
+  }
+  if (a11y.failOn) {
+    parts.push(`fail-on: ${a11y.failOn}`);
+  }
+  return parts.join(' · ');
+}
+
 /**
  * Render a concise GitHub-Flavored Markdown summary for $GITHUB_STEP_SUMMARY and PR comments.
  * Pure function with zero side effects.
@@ -101,6 +121,7 @@ export function buildSummaryMarkdown(result) {
   const flow = result?.flow ?? { status: 'skipped' };
   const video = result?.video ?? { status: 'skipped' };
   const perf = result?.perf ?? { status: 'skipped' };
+  const a11y = result?.a11y ?? { status: 'skipped' };
 
   const lines = [];
   lines.push(`## ${passed ? '✅' : '❌'} @ihyeon QA Action — ${passed ? 'Passed' : 'Failed'}`);
@@ -111,6 +132,7 @@ export function buildSummaryMarkdown(result) {
   lines.push(`| **Flow QA** | ${badge(flow.status)} | ${escapeTableCell(summarizeFlowHighlight(flow))} |`);
   lines.push(`| **Demo Video** | ${badge(video.status)} | ${escapeTableCell(summarizeVideoHighlight(video))} |`);
   lines.push(`| **Perf Median** | ${badge(perf.status)} | ${escapeTableCell(summarizePerfHighlight(perf))} |`);
+  lines.push(`| **A11y Gate** | ${badge(a11y.status)} | ${escapeTableCell(summarizeA11yHighlight(a11y))} |`);
   lines.push('');
 
   if (flow.status !== 'skipped') {
@@ -230,8 +252,65 @@ export function buildSummaryMarkdown(result) {
     }
   }
 
+  if (a11y.status !== 'skipped') {
+    lines.push('### A11y Gate');
+    lines.push('');
+    const a11yMeta = [];
+    if (Array.isArray(a11y.routes) && a11y.routes.length > 0) {
+      a11yMeta.push(`Routes: ${a11y.routes.map((route) => `\`${escapeTableCell(route)}\``).join(', ')}`);
+    }
+    if (Array.isArray(a11y.themes) && a11y.themes.length > 0) {
+      a11yMeta.push(`Themes: ${a11y.themes.map((theme) => `\`${escapeTableCell(theme)}\``).join(', ')}`);
+    }
+    if (Array.isArray(a11y.viewports) && a11y.viewports.length > 0) {
+      a11yMeta.push(`Viewports: ${a11y.viewports.map((vp) => `\`${escapeTableCell(vp)}\``).join(', ')}`);
+    }
+    if (a11y.failOn) {
+      a11yMeta.push(`Fail on: \`${escapeTableCell(a11y.failOn)}\``);
+    }
+    if (a11y.reportPath) {
+      a11yMeta.push(`Report: \`${escapeTableCell(a11y.reportPath)}\``);
+    }
+    if (a11yMeta.length > 0) {
+      lines.push(a11yMeta.join(' · '));
+      lines.push('');
+    }
+
+    if (a11y.status !== 'error') {
+      lines.push('| Metric | Count |');
+      lines.push('| --- | --- |');
+      lines.push(`| Total violations | ${a11y.totalViolations ?? 0} |`);
+      lines.push(`| New violations | ${a11y.newViolations ?? 0} |`);
+      lines.push(`| Waived violations | ${a11y.waivedViolations ?? 0} |`);
+      lines.push(`| Expired waivers | ${a11y.expiredWaivers ?? 0} |`);
+      lines.push('');
+    }
+
+    if (Array.isArray(a11y.topFailingRules) && a11y.topFailingRules.length > 0) {
+      lines.push('**Top failing rules:**');
+      for (const rule of a11y.topFailingRules) {
+        if (typeof rule === 'string') {
+          lines.push(`- \`${escapeTableCell(rule)}\``);
+        } else if (rule && typeof rule === 'object') {
+          const id = escapeTableCell(rule.ruleId || rule.id || 'unknown');
+          const detailParts = [];
+          if (rule.impact) detailParts.push(escapeTableCell(rule.impact));
+          if (typeof rule.count === 'number') detailParts.push(`${rule.count}`);
+          const detail = detailParts.length > 0 ? ` (${detailParts.join(', ')})` : '';
+          lines.push(`- \`${id}\`${detail}`);
+        }
+      }
+      lines.push('');
+    }
+
+    if (a11y.error) {
+      lines.push(`**Error:** ${escapeTableCell(a11y.error)}`);
+      lines.push('');
+    }
+  }
+
   lines.push(
-    '<sub>Powered by <a href="https://github.com/hyeonse-swing/qa-action">hyeonse-swing/qa-action</a> · <a href="https://www.npmjs.com/package/@ihyeon/flow-qa">@ihyeon/flow-qa</a> · <a href="https://www.npmjs.com/package/@ihyeon/demo-video">@ihyeon/demo-video</a> · <a href="https://www.npmjs.com/package/@ihyeon/perf-median">@ihyeon/perf-median</a></sub>',
+    '<sub>Powered by <a href="https://github.com/hyeonse-swing/qa-action">hyeonse-swing/qa-action</a> · <a href="https://www.npmjs.com/package/@ihyeon/flow-qa">@ihyeon/flow-qa</a> · <a href="https://www.npmjs.com/package/@ihyeon/demo-video">@ihyeon/demo-video</a> · <a href="https://www.npmjs.com/package/@ihyeon/perf-median">@ihyeon/perf-median</a> · <a href="https://www.npmjs.com/package/@ihyeon/a11y-gate">@ihyeon/a11y-gate</a></sub>',
   );
 
   return `${lines.join('\n')}\n`;

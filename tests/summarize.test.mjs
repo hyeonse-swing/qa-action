@@ -45,6 +45,7 @@ test('buildSummaryMarkdown renders passing summary with Flow QA, skipped video, 
   assert.match(md, /@ihyeon\/flow-qa/);
   assert.match(md, /@ihyeon\/demo-video/);
   assert.match(md, /@ihyeon\/perf-median/);
+  assert.match(md, /@ihyeon\/a11y-gate/);
 });
 
 test('buildSummaryMarkdown renders failure with WebM fallback video and Perf Median budget violations', () => {
@@ -133,4 +134,63 @@ test('formatCommentBody prepends the idempotent hidden marker', () => {
 
   assert.ok(body.startsWith(`${COMMENT_MARKER}\n`));
   assert.match(body, /## ✅ @ihyeon QA Action — Passed/);
+});
+
+test('buildSummaryMarkdown renders A11y Gate passing and failing sections with top failing rules', () => {
+  const passMd = buildSummaryMarkdown({
+    passed: true,
+    flow: { status: 'skipped' },
+    video: { status: 'skipped' },
+    perf: { status: 'skipped' },
+    a11y: {
+      status: 'passed',
+      routes: ['/', '/pricing'],
+      themes: ['light', 'dark'],
+      viewports: ['desktop', 'mobile'],
+      failOn: 'moderate',
+      reportPath: '.ihyeon-qa-action/a11y-report.json',
+      totalViolations: 1,
+      newViolations: 0,
+      waivedViolations: 1,
+      expiredWaivers: 0,
+      topFailingRules: [],
+    },
+  });
+
+  assert.match(passMd, /\*\*A11y Gate\*\* \| ✅ Passed \| 0 new · 1 total · 1 waived · fail-on: moderate/);
+  assert.match(passMd, /### A11y Gate/);
+  assert.match(passMd, /Routes: `\/`, `\/pricing` · Themes: `light`, `dark` · Viewports: `desktop`, `mobile`/);
+  assert.match(passMd, /\| Total violations \| 1 \|/);
+  assert.match(passMd, /\| Waived violations \| 1 \|/);
+  assert.doesNotMatch(passMd, /\*\*Top failing rules:\*\*/);
+
+  const failMd = buildSummaryMarkdown({
+    passed: false,
+    flow: { status: 'skipped' },
+    video: { status: 'skipped' },
+    perf: { status: 'skipped' },
+    a11y: {
+      status: 'failed',
+      routes: ['/'],
+      themes: ['light', 'dark'],
+      viewports: ['desktop', 'mobile'],
+      failOn: 'moderate',
+      reportPath: '.ihyeon-qa-action/a11y-report.json',
+      totalViolations: 4,
+      newViolations: 2,
+      waivedViolations: 1,
+      expiredWaivers: 1,
+      topFailingRules: [
+        { ruleId: 'color-contrast', impact: 'serious', count: 2 },
+        { ruleId: 'label', impact: 'critical', count: 1 },
+      ],
+    },
+  });
+
+  assert.match(failMd, /\*\*A11y Gate\*\* \| ❌ Failed \| 2 new · 4 total · 1 waived · 1 expired waiver\(s\) · fail-on: moderate/);
+  assert.match(failMd, /\| New violations \| 2 \|/);
+  assert.match(failMd, /\| Expired waivers \| 1 \|/);
+  assert.match(failMd, /\*\*Top failing rules:\*\*/);
+  assert.match(failMd, /- `color-contrast` \(serious, 2\)/);
+  assert.match(failMd, /- `label` \(critical, 1\)/);
 });

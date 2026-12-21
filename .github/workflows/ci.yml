@@ -47,6 +47,7 @@ jobs:
           suite: fixtures/demo-suite.json
           record-video: always
           perf-runs: "1"
+          a11y-routes: "/"
           post-pr-comment: "false"
       - name: Verify action outputs and artifacts
         shell: bash
@@ -58,6 +59,9 @@ jobs:
           OUT_PERF_STATUS: ${{ steps.qa.outputs.perf-status }}
           OUT_PERF_SCORE: ${{ steps.qa.outputs.perf-score }}
           OUT_PERF_REPORT: ${{ steps.qa.outputs.perf-report-path }}
+          OUT_A11Y_STATUS: ${{ steps.qa.outputs.a11y-status }}
+          OUT_A11Y_NEW_VIOLATIONS: ${{ steps.qa.outputs.a11y-new-violations }}
+          OUT_A11Y_REPORT: ${{ steps.qa.outputs.a11y-report-path }}
           OUT_SUMMARY_PATH: ${{ steps.qa.outputs.summary-path }}
         run: |
           node -e '
@@ -67,7 +71,9 @@ jobs:
             assert.equal(process.env.OUT_FLOW_STATUS, "passed", "Expected flow-status=passed");
             assert.equal(process.env.OUT_PERF_STATUS, "passed", "Expected perf-status=passed");
             assert.ok(Number(process.env.OUT_PERF_SCORE) > 0, "Expected numeric perf-score > 0");
-            for (const key of ["OUT_FLOW_REPORT", "OUT_VIDEO_PATH", "OUT_PERF_REPORT", "OUT_SUMMARY_PATH"]) {
+            assert.equal(process.env.OUT_A11Y_STATUS, "passed", "Expected a11y-status=passed");
+            assert.equal(process.env.OUT_A11Y_NEW_VIOLATIONS, "0", "Expected a11y-new-violations=0");
+            for (const key of ["OUT_FLOW_REPORT", "OUT_VIDEO_PATH", "OUT_PERF_REPORT", "OUT_A11Y_REPORT", "OUT_SUMMARY_PATH"]) {
               const p = process.env[key];
               assert.ok(p && fs.existsSync(p), `Expected artifact file to exist for ${key}: ${p}`);
             }
@@ -77,5 +83,7 @@ jobs:
               videoPath: process.env.OUT_VIDEO_PATH,
               perfStatus: process.env.OUT_PERF_STATUS,
               perfScore: process.env.OUT_PERF_SCORE,
+              a11yStatus: process.env.OUT_A11Y_STATUS,
+              a11yNewViolations: process.env.OUT_A11Y_NEW_VIOLATIONS,
             });
           '

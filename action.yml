@@ -1,5 +1,5 @@
 name: "@ihyeon QA Action"
-description: "Run Flow QA browser suites, record Demo Video replays, enforce Perf Median gates, and upsert a single PR summary comment."
+description: "Run Flow QA browser suites, record Demo Video replays, enforce Perf Median & A11y Gate checks, and upsert a single PR summary comment."
 author: "Hyeonse"
 branding:
   icon: "check-circle"
@@ -7,7 +7,7 @@ branding:
 
 inputs:
   suite:
-    description: "Path to a Flow QA suite JSON file (flow-qa/suite-1). Optional if perf-runs > 0."
+    description: "Path to a Flow QA suite JSON file (flow-qa/suite-1). Optional if perf-runs > 0 or a11y-routes is set."
     required: false
     default: ""
   target-url:
@@ -46,6 +46,30 @@ inputs:
     description: "Optional path to a perf-median/budget-1 JSON file."
     required: false
     default: ""
+  a11y-routes:
+    description: "Comma-separated routes for @ihyeon/a11y-gate (empty disables a11y gate)."
+    required: false
+    default: ""
+  a11y-themes:
+    description: "Comma-separated themes for @ihyeon/a11y-gate (e.g. light,dark)."
+    required: false
+    default: "light,dark"
+  a11y-viewports:
+    description: "Comma-separated viewports for @ihyeon/a11y-gate (e.g. desktop,mobile)."
+    required: false
+    default: "desktop,mobile"
+  a11y-baseline:
+    description: "Optional path to an a11y-gate/baseline-1 JSON file."
+    required: false
+    default: ""
+  a11y-fail-on:
+    description: "Minimum new violation impact threshold for @ihyeon/a11y-gate: critical, serious, moderate, or minor."
+    required: false
+    default: "moderate"
+  a11y-gate-version:
+    description: "npm version or tag for @ihyeon/a11y-gate."
+    required: false
+    default: "latest"
   post-pr-comment:
     description: "Whether to upsert a single PR summary comment (true or false)."
     required: false
@@ -101,6 +125,15 @@ outputs:
   perf-report-path:
     description: "Path to the saved Perf Median JSON report, if produced."
     value: ${{ steps.run_qa.outputs.perf-report-path }}
+  a11y-status:
+    description: "A11y Gate status (passed, failed, error, or skipped)."
+    value: ${{ steps.run_qa.outputs.a11y-status }}
+  a11y-new-violations:
+    description: "Number of new accessibility violations found by @ihyeon/a11y-gate, if it ran."
+    value: ${{ steps.run_qa.outputs.a11y-new-violations }}
+  a11y-report-path:
+    description: "Path to the saved A11y Gate JSON report, if produced."
+    value: ${{ steps.run_qa.outputs.a11y-report-path }}
   summary-path:
     description: "Path to the generated summary.md file."
     value: ${{ steps.run_qa.outputs.summary-path }}
@@ -127,6 +160,12 @@ runs:
         INPUT_PERF_PRESET: ${{ inputs.perf-preset }}
         INPUT_PERF_BASELINE: ${{ inputs.perf-baseline }}
         INPUT_PERF_BUDGET: ${{ inputs.perf-budget }}
+        INPUT_A11Y_ROUTES: ${{ inputs.a11y-routes }}
+        INPUT_A11Y_THEMES: ${{ inputs.a11y-themes }}
+        INPUT_A11Y_VIEWPORTS: ${{ inputs.a11y-viewports }}
+        INPUT_A11Y_BASELINE: ${{ inputs.a11y-baseline }}
+        INPUT_A11Y_FAIL_ON: ${{ inputs.a11y-fail-on }}
+        INPUT_A11Y_GATE_VERSION: ${{ inputs.a11y-gate-version }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_FLOW_QA_VERSION: ${{ inputs.flow-qa-version }}
         INPUT_DEMO_VIDEO_VERSION: ${{ inputs.demo-video-version }}

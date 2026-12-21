@@ -11,6 +11,14 @@ import { buildSummaryMarkdown } from './summarize.mjs';
 const VALID_RECORD_VIDEO = new Set(['on-failure', 'always', 'never']);
 const VALID_VIDEO_FORMAT = new Set(['auto', 'mp4', 'webm']);
 const VALID_PERF_PRESET = new Set(['desktop', 'mobile']);
+const VALID_A11Y_FAIL_ON = new Set(['critical', 'serious', 'moderate', 'minor']);
+const A11Y_IMPACT_RANK = {
+  unknown: 0,
+  minor: 1,
+  moderate: 2,
+  serious: 3,
+  critical: 4,
+};
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -72,8 +80,19 @@ export function parseAndValidateConfig(env = process.env, cwd = process.cwd()) {
     throw new Error(`Invalid perf-runs "${perfRunsRaw}". Expected a non-negative integer.`);
   }
 
-  if (!suite && perfRuns === 0) {
-    throw new Error('At least one gate must be enabled: provide "suite" or set "perf-runs" > 0.');
+  const a11yRoutes = cleanInput(env.INPUT_A11Y_ROUTES);
+  const a11yThemes = cleanInput(env.INPUT_A11Y_THEMES, 'light,dark');
+  const a11yViewports = cleanInput(env.INPUT_A11Y_VIEWPORTS, 'desktop,mobile');
+  const a11yBaseline = cleanInput(env.INPUT_A11Y_BASELINE);
+  const a11yFailOn = cleanInput(env.INPUT_A11Y_FAIL_ON, 'moderate');
+  if (!VALID_A11Y_FAIL_ON.has(a11yFailOn)) {
+    throw new Error(`Invalid a11y-fail-on "${a11yFailOn}". Expected one of: critical, serious, moderate, minor.`);
+  }
+
+  if (!suite && perfRuns === 0 && !a11yRoutes) {
+    throw new Error(
+      'At least one gate must be enabled: provide "suite", set "perf-runs" > 0, or provide "a11y-routes".',
+    );
   }
 
   if (!targetUrl && !serveDir) {
@@ -110,17 +129,24 @@ export function parseAndValidateConfig(env = process.env, cwd = process.cwd()) {
     perfPreset,
     perfBaseline: perfBaseline ? path.resolve(workingDirectory, perfBaseline) : null,
     perfBudget: perfBudget ? path.resolve(workingDirectory, perfBudget) : null,
+    a11yRoutes: a11yRoutes || null,
+    a11yThemes,
+    a11yViewports,
+    a11yBaseline: a11yBaseline ? path.resolve(workingDirectory, a11yBaseline) : null,
+    a11yFailOn,
     artifactDir: path.resolve(workingDirectory, artifactDir),
     artifactDirInput: artifactDir,
     versions: {
       flowQa: cleanInput(env.INPUT_FLOW_QA_VERSION, 'latest'),
       demoVideo: cleanInput(env.INPUT_DEMO_VIDEO_VERSION, 'latest'),
       perfMedian: cleanInput(env.INPUT_PERF_MEDIAN_VERSION, 'latest'),
+      a11yGate: cleanInput(env.INPUT_A11Y_GATE_VERSION, 'latest'),
     },
     bins: {
       flow: cleanInput(env.QA_ACTION_FLOW_BIN) || null,
       video: cleanInput(env.QA_ACTION_VIDEO_BIN) || null,
       perf: cleanInput(env.QA_ACTION_PERF_BIN) || null,
+      a11y: cleanInput(env.QA_ACTION_A11Y_BIN) || null,
     },
     hasFfmpegOverride: cleanInput(env.QA_ACTION_HAS_FFMPEG) || null,
   };
@@ -354,6 +380,66 @@ async function resolveInstalledPackageBin(toolDir, pkgName, binName) {
   return path.resolve(pkgRoot, relBin);
 }
 
+async function resolvePlaywrightBinForPackage(toolDir, ownerPkgName) {
+  const candidates = [
+    path.join(toolDir, 'node_modules', ...ownerPkgName.split('/'), 'node_modules', 'playwright'),
+    path.join(toolDir, 'node_modules', 'playwright'),
+  ];
+  for (const pkgRoot of candidates) {
+    const pkgJsonPath = path.join(pkgRoot, 'package.json');
+    if (!existsSync(pkgJsonPath)) continue;
+    const pkg = JSON.parse(await readFile(pkgJsonPath, 'utf8'));
+    const relBin = typeof pkg.bin === 'string' ? pkg.bin : pkg.bin?.playwright;
+    if (relBin) {
+      return path.resolve(pkgRoot, relBin);
+    }
+  }
+  return null;
+}
+
+function dedupeA11yViolations(violations) {
+  const seen = new Set();
+  const deduped = [];
+  for (const item of Array.isArray(violations) ? violations : []) {
+    if (!item || typeof item !== 'object') continue;
+    const key =
+      typeof item.fingerprint === 'string' && item.fingerprint.length > 0
+        ? item.fingerprint
+        : `${item.route ?? ''}\0${item.theme ?? ''}\0${item.viewport ?? ''}\0${item.ruleId ?? ''}\0${Array.isArray(item.target) ? item.target.join('>>') : ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+  }
+  return deduped;
+}
+
+function summarizeTopFailingRules(violations, failOn, limit = 5) {
+  const threshold = A11Y_IMPACT_RANK[failOn] ?? A11Y_IMPACT_RANK.moderate;
+  const byRule = new Map();
+  for (const item of Array.isArray(violations) ? violations : []) {
+    if (!item || typeof item !== 'object' || !item.ruleId) continue;
+    const impact = typeof item.impact === 'string' && item.impact in A11Y_IMPACT_RANK ? item.impact : 'unknown';
+    if (A11Y_IMPACT_RANK[impact] < threshold) continue;
+    const prev = byRule.get(item.ruleId);
+    if (prev) {
+      prev.count += 1;
+      if (A11Y_IMPACT_RANK[impact] > A11Y_IMPACT_RANK[prev.impact]) {
+        prev.impact = impact;
+      }
+    } else {
+      byRule.set(item.ruleId, { ruleId: item.ruleId, impact, count: 1 });
+    }
+  }
+  return [...byRule.values()]
+    .sort(
+      (a, b) =>
+        A11Y_IMPACT_RANK[b.impact] - A11Y_IMPACT_RANK[a.impact] ||
+        b.count - a.count ||
+        a.ruleId.localeCompare(b.ruleId),
+    )
+    .slice(0, limit);
+}
+
 async function ensurePackagesInstalled(toolDir, packageSpecs, env) {
   if (packageSpecs.length === 0) return;
   const manifestPath = path.join(toolDir, 'package.json');
@@ -577,6 +663,37 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
       environmentWarnings: [],
       error: null,
     },
+    a11y: {
+      status: 'skipped',
+      routes: config.a11yRoutes
+        ? config.a11yRoutes
+            .split(',')
+            .map((route) => route.trim())
+            .filter(Boolean)
+        : [],
+      themes: config.a11yThemes
+        .split(',')
+        .map((theme) => theme.trim())
+        .filter(Boolean),
+      viewports: config.a11yViewports
+        .split(',')
+        .map((viewport) => viewport.trim())
+        .filter(Boolean),
+      failOn: config.a11yFailOn,
+      hasBaseline: Boolean(config.a11yBaseline),
+      reportPath: null,
+      markdownPath: null,
+      comparisonPath: null,
+      totalViolations: 0,
+      newViolations: null,
+      failingNewViolations: 0,
+      waivedViolations: 0,
+      expiredWaivers: 0,
+      resolvedViolations: 0,
+      persistedViolations: 0,
+      topFailingRules: [],
+      error: null,
+    },
     artifacts: {
       dir: toDisplayPath(config.workingDirectory, config.artifactDir),
       summaryPath: toDisplayPath(config.workingDirectory, path.join(config.artifactDir, 'summary.md')),
@@ -606,6 +723,9 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
     }
     if (config.perfRuns > 0 && !config.bins.perf) {
       initialPackages.push(`@ihyeon/perf-median@${config.versions.perfMedian}`);
+    }
+    if (config.a11yRoutes && !config.bins.a11y) {
+      initialPackages.push(`@ihyeon/a11y-gate@${config.versions.a11yGate}`);
     }
     if (initialPackages.length > 0) {
       logger.log(`[qa-action] Installing tools in isolated temp dir: ${initialPackages.join(', ')}`);
@@ -873,9 +993,153 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
       }
     }
 
+    // 4. A11y Gate
+    if (config.a11yRoutes) {
+      const a11yBin =
+        config.bins.a11y ?? (await resolveInstalledPackageBin(toolDir, '@ihyeon/a11y-gate', 'a11y-gate'));
+      const invokeA11y = (args) => {
+        const cmd = buildToolCommand(a11yBin, args);
+        return runProcess(cmd.command, cmd.args, { cwd: config.workingDirectory, env });
+      };
+
+      if (!config.bins.a11y) {
+        const doctorRes = await invokeA11y(['doctor', '--json']);
+        let chromiumReady = false;
+        try {
+          const doctor = JSON.parse(doctorRes.stdout);
+          chromiumReady = Boolean(doctor?.chromium?.ok && doctor?.chromium?.exists);
+        } catch {
+          chromiumReady = doctorRes.code === 0;
+        }
+        if (!chromiumReady) {
+          const playwrightBin = await resolvePlaywrightBinForPackage(toolDir, '@ihyeon/a11y-gate');
+          if (playwrightBin) {
+            logger.log('[qa-action] Installing Playwright Chromium for A11y Gate...');
+            const pwCmd = buildToolCommand(playwrightBin, ['install', 'chromium']);
+            const installRes = await runProcess(pwCmd.command, pwCmd.args, { cwd: toolDir, env });
+            if (installRes.code !== 0) {
+              logger.log(`[qa-action] Warning: playwright install chromium exited ${installRes.code}`);
+            }
+          }
+        }
+      }
+
+      const a11yReportPath = path.join(config.artifactDir, 'a11y-report.json');
+      const a11yMarkdownPath = path.join(config.artifactDir, 'a11y-report.md');
+      const a11yComparePath = path.join(config.artifactDir, 'a11y-compare.json');
+      await Promise.all([
+        rm(a11yReportPath, { force: true }),
+        rm(a11yMarkdownPath, { force: true }),
+        rm(a11yComparePath, { force: true }),
+      ]);
+
+      const scanArgs = [
+        'scan',
+        '--url',
+        baseTargetUrl,
+        '--routes',
+        config.a11yRoutes,
+        '--themes',
+        config.a11yThemes,
+        '--viewports',
+        config.a11yViewports,
+        '--fail-on',
+        config.a11yFailOn,
+      ];
+      if (config.a11yBaseline) {
+        scanArgs.push('--baseline', config.a11yBaseline);
+      }
+      scanArgs.push('--out', a11yReportPath, '--format', 'md', '--report-out', a11yMarkdownPath);
+
+      logger.log(
+        `[qa-action] Running A11y Gate (routes: ${config.a11yRoutes}, themes: ${config.a11yThemes}, viewports: ${config.a11yViewports}, fail-on: ${config.a11yFailOn}) on ${baseTargetUrl}`,
+      );
+      const scanRes = await invokeA11y(scanArgs);
+
+      if (scanRes.code === 2 || !existsSync(a11yReportPath)) {
+        result.a11y.status = 'error';
+        result.a11y.error = `a11y-gate scan failed (exit ${scanRes.code}): ${buildErrorTail(scanRes)}`;
+      } else {
+        const a11yReport = JSON.parse(await readFile(a11yReportPath, 'utf8'));
+        result.a11y.reportPath = toDisplayPath(config.workingDirectory, a11yReportPath);
+        result.a11y.markdownPath = existsSync(a11yMarkdownPath)
+          ? toDisplayPath(config.workingDirectory, a11yMarkdownPath)
+          : null;
+        if (Array.isArray(a11yReport.routes)) {
+          result.a11y.routes = a11yReport.routes;
+        }
+        if (Array.isArray(a11yReport.themes)) {
+          result.a11y.themes = a11yReport.themes;
+        }
+        if (Array.isArray(a11yReport.viewports)) {
+          result.a11y.viewports = a11yReport.viewports
+            .map((vp) => (typeof vp === 'string' ? vp : vp?.name))
+            .filter(Boolean);
+        }
+
+        let comparison = null;
+        if (config.a11yBaseline) {
+          const compareRes = await invokeA11y([
+            'compare',
+            config.a11yBaseline,
+            a11yReportPath,
+            '--fail-on',
+            config.a11yFailOn,
+            '--format',
+            'json',
+            '--out',
+            a11yComparePath,
+          ]);
+          if (existsSync(a11yComparePath)) {
+            comparison = JSON.parse(await readFile(a11yComparePath, 'utf8'));
+            result.a11y.comparisonPath = toDisplayPath(config.workingDirectory, a11yComparePath);
+          } else if (compareRes.code === 2) {
+            result.a11y.status = 'error';
+            result.a11y.error = `a11y-gate compare failed (exit ${compareRes.code}): ${buildErrorTail(compareRes)}`;
+          }
+        }
+
+        if (result.a11y.status !== 'error') {
+          if (comparison && comparison.summary) {
+            result.a11y.totalViolations = comparison.summary.totalCurrent ?? 0;
+            result.a11y.newViolations = comparison.summary.newCount ?? 0;
+            result.a11y.failingNewViolations = comparison.summary.failingNewCount ?? 0;
+            result.a11y.waivedViolations = comparison.summary.waivedCount ?? 0;
+            result.a11y.expiredWaivers = comparison.summary.expiredWaiverCount ?? 0;
+            result.a11y.resolvedViolations = comparison.summary.resolvedCount ?? 0;
+            result.a11y.persistedViolations = comparison.summary.persistedCount ?? 0;
+            result.a11y.topFailingRules = summarizeTopFailingRules(
+              Array.isArray(comparison.newViolations) ? comparison.newViolations : [],
+              config.a11yFailOn,
+            );
+            result.a11y.status = comparison.passed && scanRes.code === 0 ? 'passed' : 'failed';
+          } else {
+            const deduped = dedupeA11yViolations(Array.isArray(a11yReport.violations) ? a11yReport.violations : []);
+            const total =
+              deduped.length > 0 || !a11yReport.summary
+                ? deduped.length
+                : (a11yReport.summary.totalViolations ?? 0);
+            const failingNew = deduped.filter(
+              (v) => (A11Y_IMPACT_RANK[v.impact] ?? 0) >= (A11Y_IMPACT_RANK[config.a11yFailOn] ?? 2),
+            );
+            result.a11y.totalViolations = total;
+            result.a11y.newViolations = total;
+            result.a11y.failingNewViolations = failingNew.length;
+            result.a11y.waivedViolations = 0;
+            result.a11y.expiredWaivers = 0;
+            result.a11y.resolvedViolations = 0;
+            result.a11y.persistedViolations = 0;
+            result.a11y.topFailingRules = summarizeTopFailingRules(deduped, config.a11yFailOn);
+            result.a11y.status = scanRes.code === 0 ? 'passed' : 'failed';
+          }
+        }
+      }
+    }
+
     const flowOk = !config.suite || result.flow.status === 'passed';
     const perfOk = config.perfRuns === 0 || result.perf.status === 'passed';
-    result.passed = flowOk && perfOk;
+    const a11yOk = !config.a11yRoutes || result.a11y.status === 'passed';
+    result.passed = flowOk && perfOk && a11yOk;
 
     // Persist summary artifacts, GitHub Step Summary, and GitHub Outputs BEFORE exiting.
     const summaryJsonAbs = path.join(config.artifactDir, 'summary.json');
@@ -898,12 +1162,15 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
         'perf-status': result.perf.status,
         'perf-score': result.perf.score === null ? '' : String(result.perf.score),
         'perf-report-path': result.perf.reportPath ?? '',
+        'a11y-status': result.a11y.status,
+        'a11y-new-violations': result.a11y.newViolations === null ? '' : String(result.a11y.newViolations),
+        'a11y-report-path': result.a11y.reportPath ?? '',
         'summary-path': result.artifacts.summaryPath,
       });
     }
 
     logger.log(
-      `[qa-action] Done — passed=${result.passed}, flow=${result.flow.status}, video=${result.video.status}, perf=${result.perf.status}`,
+      `[qa-action] Done — passed=${result.passed}, flow=${result.flow.status}, video=${result.video.status}, perf=${result.perf.status}, a11y=${result.a11y.status}`,
     );
     return result;
   } finally {

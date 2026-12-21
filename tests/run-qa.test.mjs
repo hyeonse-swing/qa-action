@@ -62,6 +62,26 @@ test('parseAndValidateConfig rejects invalid inputs and missing gates/targets', 
     () => parseAndValidateConfig({ INPUT_SUITE: 'fixtures/demo-suite.json', INPUT_TARGET_URL: 'ftp://example.com' }, REPO_ROOT),
     /Invalid target-url protocol/,
   );
+
+  assert.throws(
+    () =>
+      parseAndValidateConfig(
+        { INPUT_SERVE_DIR: 'fixtures/demo-site', INPUT_A11Y_ROUTES: '/', INPUT_A11Y_FAIL_ON: 'extreme' },
+        REPO_ROOT,
+      ),
+    /Invalid a11y-fail-on/,
+  );
+
+  const a11yOnly = parseAndValidateConfig(
+    { INPUT_SERVE_DIR: 'fixtures/demo-site', INPUT_A11Y_ROUTES: '/,/about' },
+    REPO_ROOT,
+  );
+  assert.equal(a11yOnly.suite, null);
+  assert.equal(a11yOnly.perfRuns, 0);
+  assert.equal(a11yOnly.a11yRoutes, '/,/about');
+  assert.equal(a11yOnly.a11yThemes, 'light,dark');
+  assert.equal(a11yOnly.a11yViewports, 'desktop,mobile');
+  assert.equal(a11yOnly.a11yFailOn, 'moderate');
 });
 
 test('startStaticServer serves files on 127.0.0.1 and blocks path traversal and symlink escapes', async () => {
@@ -110,10 +130,14 @@ test('startStaticServer serves files on 127.0.0.1 and blocks path traversal and 
   }
 });
 
-async function writeMockBins(binDir, { flowShouldFail = false, perfShouldFailBudget = false } = {}) {
+async function writeMockBins(
+  binDir,
+  { flowShouldFail = false, perfShouldFailBudget = false, a11yShouldFail = false, a11yWithWaivers = false } = {},
+) {
   const flowBin = path.join(binDir, 'mock-flow-qa.mjs');
   const videoBin = path.join(binDir, 'mock-demo-video.mjs');
   const perfBin = path.join(binDir, 'mock-perf-median.mjs');
+  const a11yBin = path.join(binDir, 'mock-a11y-gate.mjs');
 
   await writeFile(
     flowBin,
@@ -295,7 +319,131 @@ process.exit(0);
     'utf8',
   );
 
-  return { flowBin, videoBin, perfBin };
+  await writeFile(
+    a11yBin,
+    `import { writeFileSync } from 'node:fs';
+
+const args = process.argv.slice(2);
+const cmd = args[0];
+
+if (cmd === 'scan') {
+  const url = args[args.indexOf('--url') + 1];
+  const routes = args[args.indexOf('--routes') + 1].split(',').map((r) => r.trim()).filter(Boolean);
+  const themes = args[args.indexOf('--themes') + 1].split(',').map((t) => t.trim()).filter(Boolean);
+  const viewports = args[args.indexOf('--viewports') + 1].split(',').map((v) => v.trim()).filter(Boolean);
+  const outPath = args[args.indexOf('--out') + 1];
+  const reportOutPath = args[args.indexOf('--report-out') + 1];
+
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('A11y URL unreachable: ' + res.status);
+
+  const shouldFail = ${JSON.stringify(a11yShouldFail)};
+  const violations = shouldFail
+    ? [
+        {
+          fingerprint: 'fp-1',
+          route: routes[0] || '/',
+          theme: themes[0] || 'light',
+          viewport: viewports[0] || 'desktop',
+          ruleId: 'color-contrast',
+          impact: 'serious',
+          target: ['button.submit'],
+        },
+        {
+          fingerprint: 'fp-2',
+          route: routes[0] || '/',
+          theme: themes[1] || 'dark',
+          viewport: viewports[0] || 'desktop',
+          ruleId: 'color-contrast',
+          impact: 'serious',
+          target: ['button.submit'],
+        },
+        {
+          fingerprint: 'fp-3',
+          route: routes[0] || '/',
+          theme: themes[0] || 'light',
+          viewport: viewports[0] || 'desktop',
+          ruleId: 'label',
+          impact: 'critical',
+          target: ['input#email'],
+        },
+      ]
+    : [];
+
+  const report = {
+    schemaVersion: 'a11y-gate/report-1',
+    generatedAt: new Date().toISOString(),
+    toolVersion: '0.1.0',
+    origin: new URL(url).origin,
+    routes,
+    themes,
+    viewports: viewports.map((name) => ({ name, width: name === 'mobile' ? 390 : 1280, height: name === 'mobile' ? 844 : 800 })),
+    tags: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'],
+    axeVersion: '4.14.1',
+    targets: [],
+    summary: {
+      totalTargets: routes.length * themes.length * viewports.length,
+      totalViolations: violations.length,
+      byImpact: { unknown: 0, minor: 0, moderate: 0, serious: shouldFail ? 2 : 0, critical: shouldFail ? 1 : 0 },
+      byTheme: { light: shouldFail ? 2 : 0, dark: shouldFail ? 1 : 0 },
+    },
+    violations,
+  };
+
+  writeFileSync(outPath, JSON.stringify(report, null, 2), 'utf8');
+  if (reportOutPath) {
+    writeFileSync(reportOutPath, '# Mock A11y Gate Report\\n', 'utf8');
+  }
+  process.exit(shouldFail ? 1 : 0);
+}
+
+if (cmd === 'compare') {
+  const outPath = args[args.indexOf('--out') + 1];
+  const shouldFail = ${JSON.stringify(a11yShouldFail)};
+  const withWaivers = ${JSON.stringify(a11yWithWaivers)};
+  const newViolations = shouldFail
+    ? [
+        { fingerprint: 'fp-1', route: '/', theme: 'light', viewport: 'desktop', ruleId: 'color-contrast', impact: 'serious', target: ['button.submit'] },
+        { fingerprint: 'fp-3', route: '/', theme: 'light', viewport: 'desktop', ruleId: 'label', impact: 'critical', target: ['input#email'] },
+      ]
+    : [];
+  const comparison = {
+    schemaVersion: 'a11y-gate/comparison-1',
+    comparedAt: new Date().toISOString(),
+    passed: !shouldFail,
+    failOn: args[args.indexOf('--fail-on') + 1] || 'moderate',
+    failOnExpiredWaivers: true,
+    hasBaseline: true,
+    origin: 'http://127.0.0.1',
+    routes: ['/'],
+    themes: ['light', 'dark'],
+    viewports: ['desktop', 'mobile'],
+    tags: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'],
+    summary: {
+      totalCurrent: shouldFail ? 3 : withWaivers ? 1 : 0,
+      newCount: newViolations.length,
+      resolvedCount: 0,
+      persistedCount: 0,
+      waivedCount: withWaivers ? 1 : 0,
+      expiredWaiverCount: shouldFail && withWaivers ? 1 : 0,
+      failingNewCount: newViolations.length,
+    },
+    newViolations,
+    resolvedViolations: [],
+    persistedViolations: [],
+    waivedViolations: [],
+    expiredWaivers: [],
+  };
+  writeFileSync(outPath, JSON.stringify(comparison, null, 2), 'utf8');
+  process.exit(shouldFail ? 1 : 0);
+}
+
+process.exit(0);
+`,
+    'utf8',
+  );
+
+  return { flowBin, videoBin, perfBin, a11yBin };
 }
 
 test('run-qa.mjs CLI executes failure -> on-failure WebM video replay -> perf budget fail -> writes outputs & exits 1', async () => {
@@ -366,6 +514,8 @@ test('run-qa.mjs CLI executes failure -> on-failure WebM video replay -> perf bu
     assert.match(ghOutputs, /flow-status<<ghadelimiter_[0-9a-f]+\nfailed\nghadelimiter_/);
     assert.match(ghOutputs, /perf-status<<ghadelimiter_[0-9a-f]+\nfailed\nghadelimiter_/);
     assert.match(ghOutputs, /perf-score<<ghadelimiter_[0-9a-f]+\n68\nghadelimiter_/);
+    assert.match(ghOutputs, /a11y-status<<ghadelimiter_[0-9a-f]+\nskipped\nghadelimiter_/);
+    assert.match(ghOutputs, /a11y-new-violations<<ghadelimiter_[0-9a-f]+\n\nghadelimiter_/);
     assert.match(ghOutputs, /video-path<<ghadelimiter_[0-9a-f]+\n.*replay-TC-001\.webm\nghadelimiter_/);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
@@ -406,6 +556,118 @@ test('runQaAction passes with record-video=on-failure (skips video) and writes c
     assert.equal(result.perf.status, 'passed');
     assert.equal(result.perf.score, 97);
     assert.ok(existsSync(path.join(artifactDir, 'summary.md')));
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('runQaAction supports a11y-only passing mode and writes a11y outputs & artifacts', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qa-action-a11y-pass-'));
+  try {
+    const binDir = path.join(tmpDir, 'bins');
+    await mkdir(binDir, { recursive: true });
+    const { a11yBin } = await writeMockBins(binDir, { a11yShouldFail: false });
+
+    const artifactDir = path.join(tmpDir, 'out-a11y-pass');
+    const githubOutputPath = path.join(tmpDir, 'github-output.txt');
+
+    const result = await runQaAction({
+      cwd: REPO_ROOT,
+      logger: { log: () => {} },
+      env: {
+        ...process.env,
+        INPUT_SERVE_DIR: 'fixtures/demo-site',
+        INPUT_A11Y_ROUTES: '/',
+        INPUT_A11Y_THEMES: 'light,dark',
+        INPUT_A11Y_VIEWPORTS: 'desktop,mobile',
+        INPUT_A11Y_FAIL_ON: 'moderate',
+        INPUT_ARTIFACT_DIR: artifactDir,
+        QA_ACTION_A11Y_BIN: a11yBin,
+        GITHUB_OUTPUT: githubOutputPath,
+      },
+    });
+
+    assert.equal(result.passed, true);
+    assert.equal(result.flow.status, 'skipped');
+    assert.equal(result.perf.status, 'skipped');
+    assert.equal(result.a11y.status, 'passed');
+    assert.equal(result.a11y.newViolations, 0);
+    assert.equal(result.a11y.totalViolations, 0);
+    assert.ok(existsSync(path.join(artifactDir, 'a11y-report.json')));
+    assert.ok(existsSync(path.join(artifactDir, 'a11y-report.md')));
+
+    const summaryMd = await readFile(path.join(artifactDir, 'summary.md'), 'utf8');
+    assert.match(summaryMd, /### A11y Gate/);
+    assert.match(summaryMd, /\*\*A11y Gate\*\* \| ✅ Passed/);
+
+    const ghOutputs = await readFile(githubOutputPath, 'utf8');
+    assert.match(ghOutputs, /passed<<ghadelimiter_[0-9a-f]+\ntrue\nghadelimiter_/);
+    assert.match(ghOutputs, /a11y-status<<ghadelimiter_[0-9a-f]+\npassed\nghadelimiter_/);
+    assert.match(ghOutputs, /a11y-new-violations<<ghadelimiter_[0-9a-f]+\n0\nghadelimiter_/);
+    assert.match(ghOutputs, /a11y-report-path<<ghadelimiter_[0-9a-f]+\n.*a11y-report\.json\nghadelimiter_/);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('run-qa.mjs CLI fails overall gate on a11y baseline regression after writing artifacts and outputs', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qa-action-a11y-fail-'));
+  try {
+    const binDir = path.join(tmpDir, 'bins');
+    await mkdir(binDir, { recursive: true });
+    const { a11yBin } = await writeMockBins(binDir, { a11yShouldFail: true, a11yWithWaivers: true });
+
+    const baselinePath = path.join(tmpDir, 'a11y-baseline.json');
+    await writeFile(
+      baselinePath,
+      JSON.stringify({ schemaVersion: 'a11y-gate/baseline-1', generatedAt: new Date().toISOString(), entries: [] }),
+      'utf8',
+    );
+
+    const artifactDir = path.join(tmpDir, 'out-a11y-fail');
+    const githubOutputPath = path.join(tmpDir, 'github-output.txt');
+
+    const proc = spawnSync(process.execPath, [RUN_QA_SCRIPT], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        INPUT_SERVE_DIR: 'fixtures/demo-site',
+        INPUT_A11Y_ROUTES: '/',
+        INPUT_A11Y_BASELINE: baselinePath,
+        INPUT_A11Y_FAIL_ON: 'serious',
+        INPUT_ARTIFACT_DIR: artifactDir,
+        QA_ACTION_A11Y_BIN: a11yBin,
+        GITHUB_OUTPUT: githubOutputPath,
+      },
+    });
+
+    assert.equal(proc.status, 1, `Expected exit 1, got ${proc.status}\nstderr: ${proc.stderr}`);
+    assert.ok(existsSync(path.join(artifactDir, 'a11y-report.json')));
+    assert.ok(existsSync(path.join(artifactDir, 'a11y-report.md')));
+    assert.ok(existsSync(path.join(artifactDir, 'a11y-compare.json')));
+
+    const summary = JSON.parse(await readFile(path.join(artifactDir, 'summary.json'), 'utf8'));
+    assert.equal(summary.passed, false);
+    assert.equal(summary.a11y.status, 'failed');
+    assert.equal(summary.a11y.totalViolations, 3);
+    assert.equal(summary.a11y.newViolations, 2);
+    assert.equal(summary.a11y.waivedViolations, 1);
+    assert.equal(summary.a11y.expiredWaivers, 1);
+    assert.deepEqual(
+      summary.a11y.topFailingRules.map((r) => r.ruleId),
+      ['label', 'color-contrast'],
+    );
+
+    const summaryMd = await readFile(path.join(artifactDir, 'summary.md'), 'utf8');
+    assert.match(summaryMd, /\*\*Top failing rules:\*\*/);
+    assert.match(summaryMd, /- `label` \(critical, 1\)/);
+    assert.match(summaryMd, /- `color-contrast` \(serious, 1\)/);
+
+    const ghOutputs = await readFile(githubOutputPath, 'utf8');
+    assert.match(ghOutputs, /passed<<ghadelimiter_[0-9a-f]+\nfalse\nghadelimiter_/);
+    assert.match(ghOutputs, /a11y-status<<ghadelimiter_[0-9a-f]+\nfailed\nghadelimiter_/);
+    assert.match(ghOutputs, /a11y-new-violations<<ghadelimiter_[0-9a-f]+\n2\nghadelimiter_/);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
