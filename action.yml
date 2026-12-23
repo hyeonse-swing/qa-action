@@ -1,5 +1,5 @@
 name: "@ihyeon QA Action"
-description: "Run Flow QA browser suites, record Demo Video replays, enforce Perf Median & A11y Gate checks, and upsert a single PR summary comment."
+description: "Run Flow QA browser suites, Demo Video replays, Perf Median & A11y Gate checks, and upsert one PR summary comment."
 author: "Hyeonse"
 branding:
   icon: "check-circle"
