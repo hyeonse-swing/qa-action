@@ -6,6 +6,8 @@ One-line GitHub Composite Action that runs [`@ihyeon/flow-qa`](https://www.npmjs
 
 > Part of the [@ihyeon QA Suite](https://qa.hyeonse.dev/). Zero runtime dependencies in the action itself; required `@ihyeon/*` CLIs are installed into an isolated temporary directory and never modify your repository's `node_modules` or lockfile.
 
+![@ihyeon QA Action PR summary comment preview](https://raw.githubusercontent.com/hyeonse-swing/qa-action/main/docs/assets/pr-summary-preview.png)
+
 ## Quick Start
 
 ### 1. Static build (`serve-dir`) + Flow QA + failure video + Perf Median + A11y Gate

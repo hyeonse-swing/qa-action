@@ -6,6 +6,8 @@
 
 > [@ihyeon QA Suite](https://qa.hyeonse.dev/) 구성 요소입니다. 액션 자체의 런타임 의존성은 0개이며, 필요한 `@ihyeon/*` CLI만 격리된 임시 디렉터리에 설치하므로 사용자 저장소의 `node_modules`나 `package-lock.json`을 건드리지 않습니다.
 
+![@ihyeon QA Action PR 요약 코멘트 미리보기](https://raw.githubusercontent.com/hyeonse-swing/qa-action/main/docs/assets/pr-summary-preview.png)
+
 ## 빠른 시작
 
 ### 1. 정적 빌드(`serve-dir`) + Flow QA + 실패 영상 + Perf Median + A11y Gate
