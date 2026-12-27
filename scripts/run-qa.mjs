@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
@@ -6,7 +7,17 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSummaryMarkdown } from './summarize.mjs';
+import { buildShareableSummary, buildSummaryMarkdown } from './summarize.mjs';
+
+const DEFAULT_TOOL_VERSIONS = Object.freeze({
+  flowQa: '0.16.5',
+  demoVideo: '0.5.3',
+  perfMedian: '0.1.7',
+  a11yGate: '0.1.5',
+});
+class ActionConfigError extends Error {}
+
+const EXACT_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 
 const VALID_RECORD_VIDEO = new Set(['on-failure', 'always', 'never']);
 const VALID_VIDEO_FORMAT = new Set(['auto', 'mp4', 'webm']);
@@ -54,30 +65,35 @@ function cleanInput(value, fallback = '') {
 export function parseAndValidateConfig(env = process.env, cwd = process.cwd()) {
   const workingDirectory = path.resolve(cwd, cleanInput(env.INPUT_WORKING_DIRECTORY, '.'));
   const suite = cleanInput(env.INPUT_SUITE);
-  const targetUrl = cleanInput(env.INPUT_TARGET_URL);
+  const publicUrl = cleanInput(env.INPUT_TARGET_URL);
+  const secretUrl = cleanInput(env.QA_ACTION_TARGET_URL);
+  if (publicUrl && secretUrl) {
+    throw new ActionConfigError('Choose either a public target-url or the caller env QA_ACTION_TARGET_URL.');
+  }
+  const targetUrl = secretUrl || publicUrl;
   const serveDir = cleanInput(env.INPUT_SERVE_DIR);
   const rawServePath = cleanInput(env.INPUT_SERVE_PATH, '/');
   const servePath = rawServePath.startsWith('/') ? rawServePath : `/${rawServePath}`;
 
-  const recordVideo = cleanInput(env.INPUT_RECORD_VIDEO, 'on-failure');
+  const recordVideo = cleanInput(env.INPUT_RECORD_VIDEO, 'never');
   if (!VALID_RECORD_VIDEO.has(recordVideo)) {
-    throw new Error(`Invalid record-video "${recordVideo}". Expected one of: on-failure, always, never.`);
+    throw new Error(`Invalid record-video. Expected one of: on-failure, always, never.`);
   }
 
   const videoFormat = cleanInput(env.INPUT_VIDEO_FORMAT, 'auto');
   if (!VALID_VIDEO_FORMAT.has(videoFormat)) {
-    throw new Error(`Invalid video-format "${videoFormat}". Expected one of: auto, mp4, webm.`);
+    throw new Error(`Invalid video-format. Expected one of: auto, mp4, webm.`);
   }
 
   const perfPreset = cleanInput(env.INPUT_PERF_PRESET, 'desktop');
   if (!VALID_PERF_PRESET.has(perfPreset)) {
-    throw new Error(`Invalid perf-preset "${perfPreset}". Expected one of: desktop, mobile.`);
+    throw new Error(`Invalid perf-preset. Expected one of: desktop, mobile.`);
   }
 
   const perfRunsRaw = cleanInput(env.INPUT_PERF_RUNS, '0');
   const perfRuns = Number(perfRunsRaw);
   if (!Number.isInteger(perfRuns) || perfRuns < 0) {
-    throw new Error(`Invalid perf-runs "${perfRunsRaw}". Expected a non-negative integer.`);
+    throw new Error(`Invalid perf-runs. Expected a non-negative integer.`);
   }
 
   const a11yRoutes = cleanInput(env.INPUT_A11Y_ROUTES);
@@ -86,7 +102,7 @@ export function parseAndValidateConfig(env = process.env, cwd = process.cwd()) {
   const a11yBaseline = cleanInput(env.INPUT_A11Y_BASELINE);
   const a11yFailOn = cleanInput(env.INPUT_A11Y_FAIL_ON, 'moderate');
   if (!VALID_A11Y_FAIL_ON.has(a11yFailOn)) {
-    throw new Error(`Invalid a11y-fail-on "${a11yFailOn}". Expected one of: critical, serious, moderate, minor.`);
+    throw new Error(`Invalid a11y-fail-on. Expected one of: critical, serious, moderate, minor.`);
   }
 
   if (!suite && perfRuns === 0 && !a11yRoutes) {
@@ -96,7 +112,7 @@ export function parseAndValidateConfig(env = process.env, cwd = process.cwd()) {
   }
 
   if (!targetUrl && !serveDir) {
-    throw new Error('Either "target-url" or "serve-dir" must be provided.');
+    throw new ActionConfigError('Set target-url, the caller env QA_ACTION_TARGET_URL, or serve-dir.');
   }
 
   if (targetUrl) {
@@ -104,16 +120,39 @@ export function parseAndValidateConfig(env = process.env, cwd = process.cwd()) {
     try {
       parsed = new URL(targetUrl);
     } catch {
-      throw new Error(`Invalid target-url "${targetUrl}". Expected a valid HTTP(S) URL.`);
+      throw new ActionConfigError('Invalid target-url. Expected a valid HTTP(S) URL.');
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error(`Invalid target-url protocol "${parsed.protocol}". Expected http: or https:.`);
+      throw new ActionConfigError('Invalid target-url protocol. Expected http: or https:.');
+    }
+    if (parsed.username || parsed.password) {
+      throw new ActionConfigError('Do not embed credentials in a QA target URL.');
+    }
+    if (publicUrl && /[?#]/.test(publicUrl)) {
+      throw new ActionConfigError('Public target-url must omit queries and fragments. Set QA_ACTION_TARGET_URL from a GitHub secret if needed.');
+    }
+    if (secretUrl && parsed.protocol !== 'https:') {
+      throw new ActionConfigError('QA_ACTION_TARGET_URL requires HTTPS.');
     }
   }
 
   const perfBaseline = cleanInput(env.INPUT_PERF_BASELINE);
   const perfBudget = cleanInput(env.INPUT_PERF_BUDGET);
   const artifactDir = cleanInput(env.INPUT_ARTIFACT_DIR, '.ihyeon-qa-action');
+  const includeRawArtifacts = cleanInput(env.INPUT_INCLUDE_RAW_ARTIFACTS, 'false');
+  if (includeRawArtifacts !== 'true' && includeRawArtifacts !== 'false') {
+    throw new Error('include-raw-artifacts must be true or false.');
+  }
+
+  const versions = {
+    flowQa: cleanInput(env.INPUT_FLOW_QA_VERSION, DEFAULT_TOOL_VERSIONS.flowQa),
+    demoVideo: cleanInput(env.INPUT_DEMO_VIDEO_VERSION, DEFAULT_TOOL_VERSIONS.demoVideo),
+    perfMedian: cleanInput(env.INPUT_PERF_MEDIAN_VERSION, DEFAULT_TOOL_VERSIONS.perfMedian),
+    a11yGate: cleanInput(env.INPUT_A11Y_GATE_VERSION, DEFAULT_TOOL_VERSIONS.a11yGate),
+  };
+  if (Object.values(versions).some((value) => !EXACT_VERSION.test(value))) {
+    throw new Error('QA tool versions must be exact stable npm versions such as 0.1.0.');
+  }
 
   return {
     workingDirectory,
@@ -136,12 +175,8 @@ export function parseAndValidateConfig(env = process.env, cwd = process.cwd()) {
     a11yFailOn,
     artifactDir: path.resolve(workingDirectory, artifactDir),
     artifactDirInput: artifactDir,
-    versions: {
-      flowQa: cleanInput(env.INPUT_FLOW_QA_VERSION, 'latest'),
-      demoVideo: cleanInput(env.INPUT_DEMO_VIDEO_VERSION, 'latest'),
-      perfMedian: cleanInput(env.INPUT_PERF_MEDIAN_VERSION, 'latest'),
-      a11yGate: cleanInput(env.INPUT_A11Y_GATE_VERSION, 'latest'),
-    },
+    includeRawArtifacts: includeRawArtifacts === 'true',
+    versions,
     bins: {
       flow: cleanInput(env.QA_ACTION_FLOW_BIN) || null,
       video: cleanInput(env.QA_ACTION_VIDEO_BIN) || null,
@@ -453,11 +488,11 @@ async function ensurePackagesInstalled(toolDir, packageSpecs, env) {
   const npm = resolveNpmInvocation(env);
   const res = await runProcess(
     npm.command,
-    [...npm.prefixArgs, 'install', '--no-audit', '--no-fund', '--loglevel=error', ...packageSpecs],
+    [...npm.prefixArgs, 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', ...packageSpecs],
     { cwd: toolDir, env },
   );
   if (res.code !== 0) {
-    throw new Error(`Failed to install ${packageSpecs.join(', ')}:\n${res.stderr || res.stdout}`);
+    throw new Error(`Failed to install QA tool packages (exit ${res.code}).`);
   }
 }
 
@@ -599,16 +634,63 @@ function buildErrorTail(res) {
   return lines.join(' | ');
 }
 
+async function prepareArtifactDirectory(directory) {
+  await mkdir(directory, { recursive: true });
+  if (!(await lstat(directory)).isDirectory()) {
+    throw new ActionConfigError('artifact-dir must be a directory and cannot be a symlink.');
+  }
+
+  const entries = await readdir(directory, { withFileTypes: true });
+  if (entries.length === 0) return;
+
+  // Only a complete pair of safe summaries from a previous run can be overwritten.
+  // Raw files or legacy summaries may belong to an earlier opt-in run.
+  const expected = ['summary.json', 'summary.md'];
+  const reuseError = 'artifact-dir contains existing data. Choose a new directory or archive those files before running again.';
+  if (entries.length !== expected.length ||
+      !entries.every(entry => entry.isFile() && expected.includes(entry.name))) {
+    throw new ActionConfigError(reuseError);
+  }
+
+  try {
+    const files = expected.map(name => path.join(directory, name));
+    if ((await Promise.all(files.map(file => stat(file)))).some(file => file.size > 1024 * 1024)) {
+      throw new Error();
+    }
+    const [json, markdown] = await Promise.all(files.map(file => readFile(file, 'utf8')));
+    const summary = JSON.parse(json);
+    if (!isDeepStrictEqual(buildShareableSummary(summary), summary) ||
+        buildSummaryMarkdown(summary) !== markdown) {
+      throw new Error();
+    }
+  } catch {
+    throw new ActionConfigError(reuseError);
+  }
+}
+
+function maskPrivateTarget(env, logger) {
+  const secret = cleanInput(env.QA_ACTION_TARGET_URL);
+  if (!secret || env.GITHUB_ACTIONS !== 'true') return;
+  const target = new URL(secret);
+  const masks = new Set([secret, ...[...target.searchParams.values()].filter(value => value.length >= 8)]);
+  for (const value of masks) {
+    const escaped = value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+    logger.log(`::add-mask::${escaped}`);
+  }
+}
+
 /**
  * Execute the full @ihyeon QA pipeline (Flow QA + Demo Video + Perf Median + summary/outputs).
  */
 export async function runQaAction({ env = process.env, cwd = process.cwd(), logger = console } = {}) {
   const config = parseAndValidateConfig(env, cwd);
-  await mkdir(config.artifactDir, { recursive: true });
+  maskPrivateTarget(env, logger);
+  await prepareArtifactDirectory(config.artifactDir);
 
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'ihyeon-qa-action-'));
   const toolDir = path.join(tempRoot, 'tools');
   const flowWorkspaceDir = path.join(tempRoot, 'flow-workspace');
+  const reportDir = config.includeRawArtifacts ? config.artifactDir : tempRoot;
   await mkdir(toolDir, { recursive: true });
 
   let staticServer = null;
@@ -705,7 +787,7 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
     if (!config.targetUrl && config.serveDir) {
       staticServer = await startStaticServer(config.serveDir);
       result.target.url = staticServer.url;
-      logger.log(`[qa-action] Serving ${config.serveDirInput} at ${staticServer.url}`);
+      logger.log('[qa-action] Serving the static build on the loopback interface.');
     }
 
     const baseTargetUrl = config.targetUrl ?? staticServer.url;
@@ -768,7 +850,7 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
             }
           }
 
-          logger.log(`[qa-action] Running Flow QA suite: ${config.suiteInput}`);
+          logger.log('[qa-action] Running Flow QA suite.');
           const runRes = await invokeFlow([
             'run',
             config.suite,
@@ -780,27 +862,24 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
 
           flowRunDir = await locateFlowRunDir(flowWorkspaceDir, runRes.stdout);
           if (flowRunDir && existsSync(path.join(flowRunDir, 'qa-report.json'))) {
-            const savedFlowDir = path.join(config.artifactDir, 'flow-qa');
-            await mkdir(savedFlowDir, { recursive: true });
-            const savedReportJson = path.join(savedFlowDir, 'qa-report.json');
-            await copyFile(path.join(flowRunDir, 'qa-report.json'), savedReportJson);
-
-            let savedReportMd = null;
-            if (existsSync(path.join(flowRunDir, 'qa-report.md'))) {
-              savedReportMd = path.join(savedFlowDir, 'qa-report.md');
-              await copyFile(path.join(flowRunDir, 'qa-report.md'), savedReportMd);
+            const reportPath = path.join(flowRunDir, 'qa-report.json');
+            flowReport = JSON.parse(await readFile(reportPath, 'utf8'));
+            if (config.includeRawArtifacts) {
+              const savedFlowDir = path.join(reportDir, 'flow-qa');
+              await mkdir(savedFlowDir, { recursive: true });
+              for (const name of ['qa-report.json', 'qa-report.md', 'suite.json']) {
+                const file = path.join(flowRunDir, name);
+                if (existsSync(file)) await copyFile(file, path.join(savedFlowDir, name));
+              }
+              result.flow.reportPath = toDisplayPath(config.workingDirectory, path.join(savedFlowDir, 'qa-report.json'));
+              const markdownPath = path.join(savedFlowDir, 'qa-report.md');
+              result.flow.markdownPath = existsSync(markdownPath) ? toDisplayPath(config.workingDirectory, markdownPath) : null;
             }
-            if (existsSync(path.join(flowRunDir, 'suite.json'))) {
-              await copyFile(path.join(flowRunDir, 'suite.json'), path.join(savedFlowDir, 'suite.json'));
-            }
 
-            flowReport = JSON.parse(await readFile(savedReportJson, 'utf8'));
             const { counts, cases } = summarizeFlowCases(flowReport.cases);
             result.flow.status = flowReport.status ?? (runRes.code === 0 ? 'passed' : 'failed');
             result.flow.suiteId = flowReport.suiteId ?? null;
             result.flow.runId = flowReport.runId ?? null;
-            result.flow.reportPath = toDisplayPath(config.workingDirectory, savedReportJson);
-            result.flow.markdownPath = toDisplayPath(config.workingDirectory, savedReportMd);
             result.flow.counts = counts;
             result.flow.cases = cases;
             result.flow.errors = Array.isArray(flowReport.errors) ? flowReport.errors : [];
@@ -868,9 +947,9 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
 
         const videoDir = path.join(config.artifactDir, 'video');
         await mkdir(videoDir, { recursive: true });
-        const outVideoPath = path.join(videoDir, `replay-${caseId}.${resolvedFormat}`);
+        const outVideoPath = path.join(videoDir, `replay.${resolvedFormat}`);
 
-        logger.log(`[qa-action] Recording Demo Video replay (${resolvedFormat}) for case ${caseId}...`);
+        logger.log(`[qa-action] Recording Demo Video replay (${resolvedFormat}).`);
         const replayRes = await invokeVideo([
           'replay',
           flowRunDir,
@@ -908,13 +987,11 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
         return runProcess(cmd.command, cmd.args, { cwd: config.workingDirectory, env });
       };
 
-      const perfDir = path.join(config.artifactDir, 'perf-median');
+      const perfDir = path.join(reportDir, 'perf-median');
       await mkdir(perfDir, { recursive: true });
       const perfReportPath = path.join(perfDir, 'perf-report.json');
 
-      logger.log(
-        `[qa-action] Running Perf Median (${config.perfRuns} run(s), preset: ${config.perfPreset}) on ${perfTargetUrl}`,
-      );
+      logger.log(`[qa-action] Running Perf Median (${config.perfRuns} run(s), preset: ${config.perfPreset}).`);
       const measureRes = await invokePerf([
         'measure',
         '--url',
@@ -933,7 +1010,7 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
       } else {
         const perfReport = JSON.parse(await readFile(perfReportPath, 'utf8'));
         const summary = perfReport.summary ?? {};
-        result.perf.reportPath = toDisplayPath(config.workingDirectory, perfReportPath);
+        if (config.includeRawArtifacts) result.perf.reportPath = toDisplayPath(config.workingDirectory, perfReportPath);
         result.perf.score = summary.scores?.performance?.median ?? null;
         result.perf.scores = {
           performance: summary.scores?.performance?.median ?? null,
@@ -963,7 +1040,7 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
           const compareRes = await invokePerf(compareArgs);
           if (existsSync(compareJsonPath)) {
             const comparison = JSON.parse(await readFile(compareJsonPath, 'utf8'));
-            result.perf.comparisonPath = toDisplayPath(config.workingDirectory, compareJsonPath);
+            if (config.includeRawArtifacts) result.perf.comparisonPath = toDisplayPath(config.workingDirectory, compareJsonPath);
             result.perf.budgetViolations = Array.isArray(comparison.budgetViolations)
               ? comparison.budgetViolations
               : [];
@@ -1024,9 +1101,9 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
         }
       }
 
-      const a11yReportPath = path.join(config.artifactDir, 'a11y-report.json');
-      const a11yMarkdownPath = path.join(config.artifactDir, 'a11y-report.md');
-      const a11yComparePath = path.join(config.artifactDir, 'a11y-compare.json');
+      const a11yReportPath = path.join(reportDir, 'a11y-report.json');
+      const a11yMarkdownPath = path.join(reportDir, 'a11y-report.md');
+      const a11yComparePath = path.join(reportDir, 'a11y-compare.json');
       await Promise.all([
         rm(a11yReportPath, { force: true }),
         rm(a11yMarkdownPath, { force: true }),
@@ -1051,9 +1128,7 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
       }
       scanArgs.push('--out', a11yReportPath, '--format', 'md', '--report-out', a11yMarkdownPath);
 
-      logger.log(
-        `[qa-action] Running A11y Gate (routes: ${config.a11yRoutes}, themes: ${config.a11yThemes}, viewports: ${config.a11yViewports}, fail-on: ${config.a11yFailOn}) on ${baseTargetUrl}`,
-      );
+      logger.log('[qa-action] Running A11y Gate.');
       const scanRes = await invokeA11y(scanArgs);
 
       if (scanRes.code === 2 || !existsSync(a11yReportPath)) {
@@ -1061,8 +1136,8 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
         result.a11y.error = `a11y-gate scan failed (exit ${scanRes.code}): ${buildErrorTail(scanRes)}`;
       } else {
         const a11yReport = JSON.parse(await readFile(a11yReportPath, 'utf8'));
-        result.a11y.reportPath = toDisplayPath(config.workingDirectory, a11yReportPath);
-        result.a11y.markdownPath = existsSync(a11yMarkdownPath)
+        if (config.includeRawArtifacts) result.a11y.reportPath = toDisplayPath(config.workingDirectory, a11yReportPath);
+        result.a11y.markdownPath = config.includeRawArtifacts && existsSync(a11yMarkdownPath)
           ? toDisplayPath(config.workingDirectory, a11yMarkdownPath)
           : null;
         if (Array.isArray(a11yReport.routes)) {
@@ -1092,7 +1167,7 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
           ]);
           if (existsSync(a11yComparePath)) {
             comparison = JSON.parse(await readFile(a11yComparePath, 'utf8'));
-            result.a11y.comparisonPath = toDisplayPath(config.workingDirectory, a11yComparePath);
+            if (config.includeRawArtifacts) result.a11y.comparisonPath = toDisplayPath(config.workingDirectory, a11yComparePath);
           } else if (compareRes.code === 2) {
             result.a11y.status = 'error';
             result.a11y.error = `a11y-gate compare failed (exit ${compareRes.code}): ${buildErrorTail(compareRes)}`;
@@ -1144,9 +1219,14 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
     // Persist summary artifacts, GitHub Step Summary, and GitHub Outputs BEFORE exiting.
     const summaryJsonAbs = path.join(config.artifactDir, 'summary.json');
     const summaryMdAbs = path.join(config.artifactDir, 'summary.md');
-    const summaryMarkdown = buildSummaryMarkdown(result);
+    const summary = buildShareableSummary(result);
+    const summaryMarkdown = buildSummaryMarkdown(summary);
 
-    await writeFile(summaryJsonAbs, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+    await writeFile(summaryJsonAbs, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+    if (config.includeRawArtifacts) {
+      const detailsPath = path.join(config.artifactDir, 'summary-details.json');
+      await writeFile(detailsPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+    }
     await writeFile(summaryMdAbs, summaryMarkdown, 'utf8');
 
     if (env.GITHUB_STEP_SUMMARY) {
@@ -1156,21 +1236,22 @@ export async function runQaAction({ env = process.env, cwd = process.cwd(), logg
     if (env.GITHUB_OUTPUT) {
       await writeGitHubOutputs(env.GITHUB_OUTPUT, {
         passed: result.passed ? 'true' : 'false',
-        'flow-status': result.flow.status,
+        'flow-status': summary.flow.status,
         'flow-report-path': result.flow.reportPath ?? '',
         'video-path': result.video.path ?? '',
-        'perf-status': result.perf.status,
+        'perf-status': summary.perf.status,
         'perf-score': result.perf.score === null ? '' : String(result.perf.score),
         'perf-report-path': result.perf.reportPath ?? '',
-        'a11y-status': result.a11y.status,
+        'a11y-status': summary.a11y.status,
         'a11y-new-violations': result.a11y.newViolations === null ? '' : String(result.a11y.newViolations),
         'a11y-report-path': result.a11y.reportPath ?? '',
         'summary-path': result.artifacts.summaryPath,
+        'summary-json-path': result.artifacts.summaryJsonPath,
       });
     }
 
     logger.log(
-      `[qa-action] Done — passed=${result.passed}, flow=${result.flow.status}, video=${result.video.status}, perf=${result.perf.status}, a11y=${result.a11y.status}`,
+      `[qa-action] Done — passed=${result.passed}, flow=${summary.flow.status}, video=${summary.video.status}, perf=${summary.perf.status}, a11y=${summary.a11y.status}`,
     );
     return result;
   } finally {
@@ -1198,7 +1279,9 @@ if (isEntrypoint()) {
       }
     })
     .catch((error) => {
-      console.error(`[qa-action] Error: ${error instanceof Error ? error.message : String(error)}`);
+      const message = error instanceof ActionConfigError ? error.message
+        : 'Execution stopped before a summary could be written. Check the workflow inputs and QA tool setup.';
+      console.error(`[qa-action] ${message}`);
       process.exitCode = 1;
     });
 }

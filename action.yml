@@ -11,7 +11,7 @@ inputs:
     required: false
     default: ""
   target-url:
-    description: "Live HTTP(S) target URL to test. Optional when serve-dir is provided."
+    description: "Public HTTP(S) URL without query, fragment, or credentials. Use caller env QA_ACTION_TARGET_URL with a GitHub secret for private targets."
     required: false
     default: ""
   serve-dir:
@@ -25,7 +25,7 @@ inputs:
   record-video:
     description: "When to record a Demo Video replay: on-failure, always, or never."
     required: false
-    default: "on-failure"
+    default: "never"
   video-format:
     description: "Demo Video output format: auto (mp4 with FFmpeg, webm fallback), mp4, or webm."
     required: false
@@ -67,13 +67,13 @@ inputs:
     required: false
     default: "moderate"
   a11y-gate-version:
-    description: "npm version or tag for @ihyeon/a11y-gate."
+    description: "Exact npm version for @ihyeon/a11y-gate."
     required: false
-    default: "latest"
+    default: "0.1.5"
   post-pr-comment:
     description: "Whether to upsert a single PR summary comment (true or false)."
     required: false
-    default: "true"
+    default: "false"
   github-token:
     description: "GitHub token used to upsert the PR comment."
     required: false
@@ -87,17 +87,21 @@ inputs:
     required: false
     default: "."
   flow-qa-version:
-    description: "npm version or tag for @ihyeon/flow-qa."
+    description: "Exact npm version for @ihyeon/flow-qa."
     required: false
-    default: "latest"
+    default: "0.16.5"
   demo-video-version:
-    description: "npm version or tag for @ihyeon/demo-video."
+    description: "Exact npm version for @ihyeon/demo-video."
     required: false
-    default: "latest"
+    default: "0.5.3"
   perf-median-version:
-    description: "npm version or tag for @ihyeon/perf-median."
+    description: "Exact npm version for @ihyeon/perf-median."
     required: false
-    default: "latest"
+    default: "0.1.7"
+  include-raw-artifacts:
+    description: "Keep detailed local reports and suite data. These may contain private text and URLs."
+    required: false
+    default: "false"
   artifact-dir:
     description: "Directory (relative to working-directory) where QA reports, video, and summary files are written."
     required: false
@@ -111,7 +115,7 @@ outputs:
     description: "Flow QA status (passed, failed, blocked, error, interrupted, or skipped)."
     value: ${{ steps.run_qa.outputs.flow-status }}
   flow-report-path:
-    description: "Path to the saved Flow QA qa-report.json file, if produced."
+    description: "Path to the saved Flow QA qa-report.json file, when include-raw-artifacts is enabled."
     value: ${{ steps.run_qa.outputs.flow-report-path }}
   video-path:
     description: "Path to the recorded Demo Video file (.mp4 or .webm), if produced."
@@ -123,7 +127,7 @@ outputs:
     description: "Median Lighthouse performance score (0-100), if perf-median ran."
     value: ${{ steps.run_qa.outputs.perf-score }}
   perf-report-path:
-    description: "Path to the saved Perf Median JSON report, if produced."
+    description: "Path to the saved Perf Median JSON report, when include-raw-artifacts is enabled."
     value: ${{ steps.run_qa.outputs.perf-report-path }}
   a11y-status:
     description: "A11y Gate status (passed, failed, error, or skipped)."
@@ -132,17 +136,20 @@ outputs:
     description: "Number of new accessibility violations found by @ihyeon/a11y-gate, if it ran."
     value: ${{ steps.run_qa.outputs.a11y-new-violations }}
   a11y-report-path:
-    description: "Path to the saved A11y Gate JSON report, if produced."
+    description: "Path to the saved A11y Gate JSON report, when include-raw-artifacts is enabled."
     value: ${{ steps.run_qa.outputs.a11y-report-path }}
   summary-path:
-    description: "Path to the generated summary.md file."
+    description: "Path to the shareable summary.md file."
     value: ${{ steps.run_qa.outputs.summary-path }}
+  summary-json-path:
+    description: "Path to the shareable summary.json file."
+    value: ${{ steps.run_qa.outputs.summary-json-path }}
 
 runs:
   using: "composite"
   steps:
     - name: Set up Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: ${{ inputs.node-version }}
 
@@ -170,16 +177,17 @@ runs:
         INPUT_FLOW_QA_VERSION: ${{ inputs.flow-qa-version }}
         INPUT_DEMO_VIDEO_VERSION: ${{ inputs.demo-video-version }}
         INPUT_PERF_MEDIAN_VERSION: ${{ inputs.perf-median-version }}
+        INPUT_INCLUDE_RAW_ARTIFACTS: ${{ inputs.include-raw-artifacts }}
         INPUT_ARTIFACT_DIR: ${{ inputs.artifact-dir }}
       run: node "${{ github.action_path }}/scripts/run-qa.mjs"
 
     - name: Upsert PR summary comment
       id: comment_pr
-      if: always() && inputs.post-pr-comment == 'true'
+      if: always() && inputs.post-pr-comment == 'true' && steps.run_qa.outputs.summary-json-path != ''
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_ARTIFACT_DIR: ${{ inputs.artifact-dir }}
-        QA_ACTION_SUMMARY_PATH: ${{ steps.run_qa.outputs.summary-path }}
+        QA_ACTION_SUMMARY_PATH: ${{ steps.run_qa.outputs.summary-json-path }}
       run: node "${{ github.action_path }}/scripts/comment-pr.mjs"

@@ -169,26 +169,14 @@ async function loadCommentBody(env, cwd) {
   const artifactDir = path.resolve(workingDir, (env.INPUT_ARTIFACT_DIR || '.ihyeon-qa-action').trim());
   const explicitPath = (env.QA_ACTION_SUMMARY_PATH || '').trim();
 
-  const candidates = [];
+  const candidates = [path.join(artifactDir, 'summary.json')];
   if (explicitPath) {
-    const absExplicit = path.resolve(workingDir, explicitPath);
-    if (absExplicit.endsWith('.json')) {
-      candidates.push({ type: 'json', file: absExplicit });
-    } else {
-      candidates.push({ type: 'json', file: path.join(path.dirname(absExplicit), 'summary.json') });
-      candidates.push({ type: 'markdown', file: absExplicit });
-    }
+    candidates.unshift(path.join(path.dirname(path.resolve(workingDir, explicitPath)), 'summary.json'));
   }
-  candidates.push({ type: 'json', file: path.join(artifactDir, 'summary.json') });
-  candidates.push({ type: 'markdown', file: path.join(artifactDir, 'summary.md') });
 
-  for (const candidate of candidates) {
+  for (const file of new Set(candidates)) {
     try {
-      const raw = await readFile(candidate.file, 'utf8');
-      if (candidate.type === 'json') {
-        return formatCommentBody(JSON.parse(raw));
-      }
-      return raw.includes(COMMENT_MARKER) ? raw : `${COMMENT_MARKER}\n${raw}`;
+      return formatCommentBody(JSON.parse(await readFile(file, 'utf8')));
     } catch (error) {
       if (error?.code === 'ENOENT') continue;
       throw error;
@@ -255,8 +243,8 @@ function isEntrypoint() {
 }
 
 if (isEntrypoint()) {
-  runCommentPr().catch((error) => {
-    console.error(`[qa-action] PR comment failed: ${error instanceof Error ? error.message : String(error)}`);
+  runCommentPr().catch(() => {
+    console.error('[qa-action] PR comment failed. Check the repository permissions and summary file.');
     process.exitCode = 1;
   });
 }

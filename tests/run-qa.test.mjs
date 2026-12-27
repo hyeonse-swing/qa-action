@@ -55,7 +55,7 @@ test('parseAndValidateConfig rejects invalid inputs and missing gates/targets', 
 
   assert.throws(
     () => parseAndValidateConfig({ INPUT_SUITE: 'fixtures/demo-suite.json' }, REPO_ROOT),
-    /Either "target-url" or "serve-dir" must be provided/,
+    /Set target-url, the caller env QA_ACTION_TARGET_URL, or serve-dir/,
   );
 
   assert.throws(
@@ -82,6 +82,26 @@ test('parseAndValidateConfig rejects invalid inputs and missing gates/targets', 
   assert.equal(a11yOnly.a11yThemes, 'light,dark');
   assert.equal(a11yOnly.a11yViewports, 'desktop,mobile');
   assert.equal(a11yOnly.a11yFailOn, 'moderate');
+});
+
+test('public and secret-backed target URLs follow distinct inputs', () => {
+  const suite = { INPUT_SUITE: 'fixtures/demo-suite.json' };
+  const fixtureUrl = 'https://example.test/?synthetic=PRIVATE_MARKER';
+  const config = parseAndValidateConfig({ ...suite, QA_ACTION_TARGET_URL: fixtureUrl }, REPO_ROOT);
+  assert.equal(config.targetUrl, fixtureUrl);
+  assert.equal(config.recordVideo, 'never');
+  assert.equal(config.includeRawArtifacts, false);
+  assert.deepEqual(config.versions, {
+    flowQa: '0.16.5', demoVideo: '0.5.3', perfMedian: '0.1.7', a11yGate: '0.1.5',
+  });
+  assert.throws(() => parseAndValidateConfig({ ...suite, INPUT_FLOW_QA_VERSION: 'latest',
+    INPUT_TARGET_URL: 'https://example.test/' }, REPO_ROOT), /exact stable npm versions/);
+  assert.throws(() => parseAndValidateConfig({ ...suite, INPUT_TARGET_URL: fixtureUrl }, REPO_ROOT),
+    { message: /Public target-url must omit queries and fragments/ });
+  assert.throws(() => parseAndValidateConfig({ ...suite, INPUT_TARGET_URL: 'https://user:pass@example.test/' }, REPO_ROOT),
+    /Do not embed credentials/);
+  assert.throws(() => parseAndValidateConfig({ ...suite, INPUT_TARGET_URL: 'https://example.test/',
+    QA_ACTION_TARGET_URL: fixtureUrl }, REPO_ROOT), /Choose either a public target-url/);
 });
 
 test('startStaticServer serves files on 127.0.0.1 and blocks path traversal and symlink escapes', async () => {
@@ -477,6 +497,7 @@ test('run-qa.mjs CLI executes failure -> on-failure WebM video replay -> perf bu
         INPUT_PERF_PRESET: 'desktop',
         INPUT_PERF_BUDGET: budgetPath,
         INPUT_ARTIFACT_DIR: artifactDir,
+        INPUT_INCLUDE_RAW_ARTIFACTS: 'true',
         QA_ACTION_FLOW_BIN: flowBin,
         QA_ACTION_VIDEO_BIN: videoBin,
         QA_ACTION_PERF_BIN: perfBin,
@@ -492,7 +513,7 @@ test('run-qa.mjs CLI executes failure -> on-failure WebM video replay -> perf bu
     assert.ok(existsSync(path.join(artifactDir, 'summary.json')));
     assert.ok(existsSync(path.join(artifactDir, 'summary.md')));
     assert.ok(existsSync(path.join(artifactDir, 'flow-qa', 'qa-report.json')));
-    assert.ok(existsSync(path.join(artifactDir, 'video', 'replay-TC-001.webm')));
+    assert.ok(existsSync(path.join(artifactDir, 'video', 'replay.webm')));
     assert.ok(existsSync(path.join(artifactDir, 'perf-median', 'perf-report.json')));
 
     const summary = JSON.parse(await readFile(path.join(artifactDir, 'summary.json'), 'utf8'));
@@ -500,14 +521,16 @@ test('run-qa.mjs CLI executes failure -> on-failure WebM video replay -> perf bu
     assert.equal(summary.flow.status, 'failed');
     assert.equal(summary.video.status, 'recorded');
     assert.equal(summary.video.format, 'webm');
-    assert.match(summary.video.fallbackNote, /WebM/);
+    const details = JSON.parse(await readFile(path.join(artifactDir, 'summary-details.json'), 'utf8'));
+    assert.match(details.video.fallbackNote, /WebM/);
     assert.equal(summary.perf.status, 'failed');
     assert.equal(summary.perf.score, 68);
-    assert.equal(summary.perf.budgetViolations.length, 1);
+    assert.equal(summary.perf.budgetViolationCount, 1);
 
     const stepSummary = await readFile(stepSummaryPath, 'utf8');
     assert.match(stepSummary, /@ihyeon QA Action — Failed/);
-    assert.match(stepSummary, /performance median 68 pts is below minimum 90 pts/);
+    assert.match(stepSummary, /Score 68\/100 · 1 budget violation/);
+    assert.doesNotMatch(stepSummary, /performance median|replay\.webm|TC-001/);
 
     const ghOutputs = await readFile(githubOutputPath, 'utf8');
     assert.match(ghOutputs, /passed<<ghadelimiter_[0-9a-f]+\nfalse\nghadelimiter_/);
@@ -516,13 +539,13 @@ test('run-qa.mjs CLI executes failure -> on-failure WebM video replay -> perf bu
     assert.match(ghOutputs, /perf-score<<ghadelimiter_[0-9a-f]+\n68\nghadelimiter_/);
     assert.match(ghOutputs, /a11y-status<<ghadelimiter_[0-9a-f]+\nskipped\nghadelimiter_/);
     assert.match(ghOutputs, /a11y-new-violations<<ghadelimiter_[0-9a-f]+\n\nghadelimiter_/);
-    assert.match(ghOutputs, /video-path<<ghadelimiter_[0-9a-f]+\n.*replay-TC-001\.webm\nghadelimiter_/);
+    assert.match(ghOutputs, /video-path<<ghadelimiter_[0-9a-f]+\n.*replay\.webm\nghadelimiter_/);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('runQaAction passes with record-video=on-failure (skips video) and writes clean outputs', async () => {
+test('runQaAction passes with the default privacy settings and keeps reports temporary', async () => {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qa-action-e2e-pass-'));
   try {
     const binDir = path.join(tmpDir, 'bins');
@@ -533,21 +556,21 @@ test('runQaAction passes with record-video=on-failure (skips video) and writes c
     });
 
     const artifactDir = path.join(tmpDir, 'out-pass');
-    const result = await runQaAction({
+    const options = {
       cwd: REPO_ROOT,
       logger: { log: () => {} },
       env: {
         ...process.env,
         INPUT_SERVE_DIR: 'fixtures/demo-site',
         INPUT_SUITE: 'fixtures/demo-suite.json',
-        INPUT_RECORD_VIDEO: 'on-failure',
         INPUT_PERF_RUNS: '1',
         INPUT_ARTIFACT_DIR: artifactDir,
         QA_ACTION_FLOW_BIN: flowBin,
         QA_ACTION_VIDEO_BIN: videoBin,
         QA_ACTION_PERF_BIN: perfBin,
       },
-    });
+    };
+    const result = await runQaAction(options);
 
     assert.equal(result.passed, true);
     assert.equal(result.flow.status, 'passed');
@@ -555,7 +578,33 @@ test('runQaAction passes with record-video=on-failure (skips video) and writes c
     assert.equal(result.video.path, null);
     assert.equal(result.perf.status, 'passed');
     assert.equal(result.perf.score, 97);
+    assert.equal(result.flow.reportPath, null);
+    assert.equal(result.perf.reportPath, null);
+    assert.ok(!existsSync(path.join(artifactDir, 'summary-details.json')));
+    assert.ok(!existsSync(path.join(artifactDir, 'flow-qa')));
+    assert.ok(!existsSync(path.join(artifactDir, 'perf-median')));
     assert.ok(existsSync(path.join(artifactDir, 'summary.md')));
+    const repeated = await runQaAction(options);
+    assert.equal(repeated.passed, true);
+    const raw = await runQaAction({
+      ...options, env: { ...options.env, INPUT_INCLUDE_RAW_ARTIFACTS: 'true' },
+    });
+    assert.equal(raw.passed, true);
+    const detailsPath = path.join(artifactDir, 'summary-details.json');
+    const before = await readFile(detailsPath, 'utf8');
+    await assert.rejects(runQaAction(options), /artifact-dir contains existing data/);
+    assert.equal(await readFile(detailsPath, 'utf8'), before);
+
+    const legacyDir = path.join(tmpDir, 'legacy-artifacts');
+    await mkdir(legacyDir);
+    const legacySummary = '{"schemaVersion":"qa-action/summary-1","target":"SYNTHETIC_PRIVATE"}';
+    await writeFile(path.join(legacyDir, 'summary.json'), legacySummary);
+    await writeFile(path.join(legacyDir, 'summary.md'), 'SYNTHETIC_PRIVATE');
+    await assert.rejects(runQaAction({
+      ...options, env: { ...options.env, INPUT_ARTIFACT_DIR: legacyDir },
+    }), /artifact-dir contains existing data/);
+    assert.equal(await readFile(path.join(legacyDir, 'summary.json'), 'utf8'), legacySummary);
+
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
   }
@@ -582,6 +631,7 @@ test('runQaAction supports a11y-only passing mode and writes a11y outputs & arti
         INPUT_A11Y_VIEWPORTS: 'desktop,mobile',
         INPUT_A11Y_FAIL_ON: 'moderate',
         INPUT_ARTIFACT_DIR: artifactDir,
+        INPUT_INCLUDE_RAW_ARTIFACTS: 'true',
         QA_ACTION_A11Y_BIN: a11yBin,
         GITHUB_OUTPUT: githubOutputPath,
       },
@@ -597,7 +647,7 @@ test('runQaAction supports a11y-only passing mode and writes a11y outputs & arti
     assert.ok(existsSync(path.join(artifactDir, 'a11y-report.md')));
 
     const summaryMd = await readFile(path.join(artifactDir, 'summary.md'), 'utf8');
-    assert.match(summaryMd, /### A11y Gate/);
+    assert.match(summaryMd, /\*\*A11y Gate\*\*/);
     assert.match(summaryMd, /\*\*A11y Gate\*\* \| ✅ Passed/);
 
     const ghOutputs = await readFile(githubOutputPath, 'utf8');
@@ -637,6 +687,7 @@ test('run-qa.mjs CLI fails overall gate on a11y baseline regression after writin
         INPUT_A11Y_BASELINE: baselinePath,
         INPUT_A11Y_FAIL_ON: 'serious',
         INPUT_ARTIFACT_DIR: artifactDir,
+        INPUT_INCLUDE_RAW_ARTIFACTS: 'true',
         QA_ACTION_A11Y_BIN: a11yBin,
         GITHUB_OUTPUT: githubOutputPath,
       },
@@ -654,15 +705,13 @@ test('run-qa.mjs CLI fails overall gate on a11y baseline regression after writin
     assert.equal(summary.a11y.newViolations, 2);
     assert.equal(summary.a11y.waivedViolations, 1);
     assert.equal(summary.a11y.expiredWaivers, 1);
-    assert.deepEqual(
-      summary.a11y.topFailingRules.map((r) => r.ruleId),
-      ['label', 'color-contrast'],
-    );
+    assert.equal(summary.a11y.topFailingRules, undefined);
+    const details = JSON.parse(await readFile(path.join(artifactDir, 'summary-details.json'), 'utf8'));
+    assert.deepEqual(details.a11y.topFailingRules.map((r) => r.ruleId), ['label', 'color-contrast']);
 
     const summaryMd = await readFile(path.join(artifactDir, 'summary.md'), 'utf8');
-    assert.match(summaryMd, /\*\*Top failing rules:\*\*/);
-    assert.match(summaryMd, /- `label` \(critical, 1\)/);
-    assert.match(summaryMd, /- `color-contrast` \(serious, 1\)/);
+    assert.doesNotMatch(summaryMd, /Top failing rules|color-contrast/);
+    assert.match(summaryMd, /2 new · 3 total · 1 waived/);
 
     const ghOutputs = await readFile(githubOutputPath, 'utf8');
     assert.match(ghOutputs, /passed<<ghadelimiter_[0-9a-f]+\nfalse\nghadelimiter_/);

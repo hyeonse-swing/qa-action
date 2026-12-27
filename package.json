@@ -1,5 +1,6 @@
 {
   "name": "qa-action",
+  "version": "1.1.2",
   "private": true,
   "type": "module",
   "description": "GitHub Composite Action for @ihyeon/flow-qa, @ihyeon/demo-video, @ihyeon/perf-median, and @ihyeon/a11y-gate.",
