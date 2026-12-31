@@ -1,4 +1,4 @@
-name: "@ihyeon QA Action"
+name: "@ihyeon Browser QA Action"
 description: "Run Flow QA browser suites, Demo Video replays, Perf Median & A11y Gate checks, and upsert one PR summary comment."
 author: "Hyeonse"
 branding:

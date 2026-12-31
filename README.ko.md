@@ -1,4 +1,4 @@
-# @ihyeon QA Action (`hyeonse-swing/qa-action`)
+# @ihyeon Browser QA Action (`hyeonse-swing/qa-action`)
 
 [English](https://github.com/hyeonse-swing/qa-action/blob/main/README.md) · **한국어**
 
@@ -6,6 +6,7 @@
 
 > [@ihyeon QA Suite](https://qa.hyeonse.dev/) 구성 요소입니다. 액션 자체의 런타임 의존성은 0개이며, 필요한 `@ihyeon/*` CLI만 격리된 임시 디렉터리에 설치하므로 사용자 저장소의 `node_modules`나 `package-lock.json`을 건드리지 않습니다.
 
+저장소 주소는 그대로입니다. 기존 워크플로에서는 `hyeonse-swing/qa-action@v1`을 계속 사용할 수 있습니다. 아래 예시는 같은 버전으로 실행할 수 있도록 `v1.1.3`으로 고정했습니다.
 
 ## 빠른 시작
 
@@ -27,7 +28,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: npm ci && npm run build
       - id: qa
-        uses: hyeonse-swing/qa-action@v1.1.2
+        uses: hyeonse-swing/qa-action@v1.1.3
         with:
           serve-dir: dist
           artifact-dir: .ihyeon-qa-action-${{ github.run_id }}-${{ github.run_attempt }}
@@ -50,7 +51,7 @@ jobs:
 ### 2. 프리뷰 URL(`target-url`) 대상 실행
 
 ```yaml
-- uses: hyeonse-swing/qa-action@v1.1.2
+- uses: hyeonse-swing/qa-action@v1.1.3
   with:
     target-url: https://preview.example.com
     suite: qa/checkout-suite.json
@@ -61,7 +62,7 @@ jobs:
 ### 3. 성능 회귀 게이트 단독 실행
 
 ```yaml
-- uses: hyeonse-swing/qa-action@v1.1.2
+- uses: hyeonse-swing/qa-action@v1.1.3
   with:
     serve-dir: out
     serve-path: /pricing
@@ -74,7 +75,7 @@ jobs:
 ### 4. 접근성 회귀 게이트 단독 실행 (`@ihyeon/a11y-gate`)
 
 ```yaml
-- uses: hyeonse-swing/qa-action@v1.1.2
+- uses: hyeonse-swing/qa-action@v1.1.3
   with:
     serve-dir: dist
     a11y-routes: "/,/pricing,/docs"

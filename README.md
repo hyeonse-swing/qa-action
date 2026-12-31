@@ -1,4 +1,4 @@
-# @ihyeon QA Action (`hyeonse-swing/qa-action`)
+# @ihyeon Browser QA Action (`hyeonse-swing/qa-action`)
 
 **English** · [한국어](https://github.com/hyeonse-swing/qa-action/blob/main/README.ko.md)
 
@@ -6,6 +6,7 @@ One-line GitHub Composite Action that runs [`@ihyeon/flow-qa`](https://www.npmjs
 
 > Part of the [@ihyeon QA Suite](https://qa.hyeonse.dev/). Zero runtime dependencies in the action itself; required `@ihyeon/*` CLIs are installed into an isolated temporary directory and never modify your repository's `node_modules` or lockfile.
 
+The repository path is unchanged. Existing workflows can keep using `hyeonse-swing/qa-action@v1`. The examples pin `v1.1.3` for reproducible installs.
 
 ## Quick Start
 
@@ -27,7 +28,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: npm ci && npm run build
       - id: qa
-        uses: hyeonse-swing/qa-action@v1.1.2
+        uses: hyeonse-swing/qa-action@v1.1.3
         with:
           serve-dir: dist
           artifact-dir: .ihyeon-qa-action-${{ github.run_id }}-${{ github.run_attempt }}
@@ -50,7 +51,7 @@ jobs:
 ### 2. Live Preview URL (`target-url`)
 
 ```yaml
-- uses: hyeonse-swing/qa-action@v1.1.2
+- uses: hyeonse-swing/qa-action@v1.1.3
   with:
     target-url: https://preview.example.com
     suite: qa/checkout-suite.json
@@ -61,7 +62,7 @@ jobs:
 ### 3. Performance regression gate only (no Flow QA suite)
 
 ```yaml
-- uses: hyeonse-swing/qa-action@v1.1.2
+- uses: hyeonse-swing/qa-action@v1.1.3
   with:
     serve-dir: out
     serve-path: /pricing
@@ -74,7 +75,7 @@ jobs:
 ### 4. Accessibility regression gate only (`@ihyeon/a11y-gate`)
 
 ```yaml
-- uses: hyeonse-swing/qa-action@v1.1.2
+- uses: hyeonse-swing/qa-action@v1.1.3
   with:
     serve-dir: dist
     a11y-routes: "/,/pricing,/docs"
